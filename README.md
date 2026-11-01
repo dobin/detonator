@@ -133,6 +133,24 @@ launch the dropped file. AV evidence received during a failed/unconfirmed launch
 is `detected`, not `file_detected`. The agent response and submission server logs
 distinguish these stages.
 
+### Observation lifecycle and verdicts
+
+Empty live polls leave the verdict `pending`. After the configured runtime,
+Detonator kills the tracked process without ending EDR collection, polls for
+another ten seconds, then explicitly stops collection and imports final alerts
+before VM shutdown/reset. Process exit does not end the observation window.
+
+When cloud monitoring is configured, a negative verdict stays `pending` until
+the cloud monitor's five-minute post-completion window ends. Positive
+`detected`/`file_detected` results cannot be downgraded by empty or failed polls.
+`not_detected` means the observation completed successfully without a detection;
+`observation_failed` means a required collector could not complete it;
+`monitoring_disabled` means no local monitoring or cloud source was enabled.
+
+Deploy the updated DetonatorAgent alongside Detonator: final collection uses
+`POST /api/logs/edr/stop`. An older agent without this endpoint cannot establish
+a reliable final negative and will produce `observation_failed` instead.
+
 ```
 (detonator) $ python -m detonatorcmd  --help
 usage: __main__.py [-h] [--url URL] [--profilepassword PROFILEPASSWORD] [--adminpassword ADMINPASSWORD] [--profile PROFILE] [--file-comment FILE_COMMENT]

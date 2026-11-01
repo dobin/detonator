@@ -108,6 +108,9 @@ def get_submission_status_color(status):
         'detected': 'bg-red-100 text-red-800',
         'file_detected': 'bg-red-100 text-red-800',
         'not_detected': 'bg-green-100 text-green-800',
+        'pending': 'bg-yellow-100 text-yellow-800',
+        'observation_failed': 'bg-red-100 text-red-800',
+        'monitoring_disabled': 'bg-gray-100 text-gray-800',
         'clean': 'bg-green-100 text-green-800',
     }
     return status_colors.get(status.lower(), 'bg-gray-100 text-gray-800')

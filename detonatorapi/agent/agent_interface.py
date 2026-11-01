@@ -9,6 +9,7 @@ from detonatorapi.settings import UPLOAD_DIR
 from detonatorapi.database import Submission, SubmissionAlert, get_db_direct
 from detonatorapi.db_interface import db_submission_change_status_quick, db_submission_add_log
 from detonatorapi.agent.agent_api import AgentApi, ExecutionFeedback, FeedbackContainer
+from detonatorapi.edr_verdict import set_edr_verdict
 
 
 logger = logging.getLogger(__name__)
@@ -86,14 +87,18 @@ def submit_file_to_agent(thread_db: Session, db_submission: Submission, agentApi
     return executionFeedback
 
 
-def absorb_agent_edr_data(db, db_submission: Submission, agentApi: AgentApi):
+def absorb_agent_edr_data(db, db_submission: Submission, agentApi: AgentApi,
+                          finalize: bool = False, cloud_pending: bool = False) -> bool:
     submission_id = db_submission.id
 
     # Gather logs from Agent
-    edrAlertsResponse: Optional[EdrAlertsResponse] = agentApi.GetEdrAlertsResponse()
+    edrAlertsResponse: Optional[EdrAlertsResponse] = agentApi.GetEdrAlertsResponse(finalize=finalize)
     if edrAlertsResponse is None:
         logger.warning(f"Submission {submission_id}: could not get EDR logs from Agent")
-        return
+        if finalize:
+            set_edr_verdict(db, db_submission, "observation_failed")
+            db.commit()
+        return False
     else:
         logger.info(f"Submission {submission_id}: got {len(edrAlertsResponse.alerts)} EDR alerts from Agent")
 
@@ -120,16 +125,19 @@ def absorb_agent_edr_data(db, db_submission: Submission, agentApi: AgentApi):
         )
         db_submission.alerts.append(db_alert)
 
-    if db_submission.edr_verdict in ("file_detected", "detected"):
-        logger.info(f"Submission {db_submission.id}: preserving positive verdict {db_submission.edr_verdict}")
-    else:
-        if edrAlertsResponse.detected:
-            logger.info(f"Submission {db_submission.id}: EDR logs indicate: detected")
-            edr_verdict = "detected"
+    if edrAlertsResponse.detected or edrAlertsResponse.alerts:
+        set_edr_verdict(db, db_submission, "detected")
+    elif finalize:
+        if not edrAlertsResponse.success:
+            verdict = "observation_failed"
+        elif cloud_pending:
+            verdict = "pending"
+        elif not edrAlertsResponse.monitoringEnabled:
+            verdict = "monitoring_disabled"
         else:
-            logger.info(f"Submission {db_submission.id}: EDR logs indicate: not detected")
-            edr_verdict = "not_detected"
-
-        db_submission.edr_verdict = edr_verdict
-    
+            verdict = "not_detected"
+        set_edr_verdict(db, db_submission, verdict)
+    # Empty/failed live polls are not final verdicts. In particular, they must
+    # not erase a cloud alert or make the UI green while scanning continues.
     db.commit()
+    return edrAlertsResponse.success

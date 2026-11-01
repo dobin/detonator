@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from detonatorapi.database import get_db_direct, Submission, SubmissionAlert, Profile
 from detonatorapi.db_interface import db_submission_add_log, db_submission_change_status_quick
+from detonatorapi.edr_verdict import set_edr_verdict
 
 logger = logging.getLogger(__name__)
 
@@ -47,38 +48,63 @@ class EdrCloud:
 
     # Main entry point for the thread
     # Will call poll() periodically until submission is done
-    def monitor_loop(self, submission_id: int):
+    def monitor_loop(self, submission_id: int, expected_created_at=None):
         db = get_db_direct()
         submission = db.query(Submission).filter(Submission.id == submission_id).first()
         if not submission:
             logger.error(f"EDR Cloud monitor: submission {submission_id} not found")
             db.close()
             return
-        submission.absorber_status = "running"
-        db.commit()
-        
-        while True:
-            db.refresh(submission)
-            # check if we are done
-            if submission.status in ("error", "finished"):
-                # check if we are > POLLING_TIME_MINUTES after completed_at
-                if submission.completed_at and \
-                        submission.completed_at + timedelta(minutes=POLLING_TIME_MINUTES) < datetime.utcnow():
-                    break
-
-            # poll
-            self.poll(db, submission)
+        healthy = True
+        attempt_started_at = expected_created_at or submission.created_at
+        try:
+            if submission.created_at != attempt_started_at:
+                return
+            submission.absorber_status = "running"
             db.commit()
+            while True:
+                db.refresh(submission)
+                if submission.created_at != attempt_started_at:
+                    return  # A resubmission owns this row now.
+                if submission.completed_at is None and submission.status in ("error", "finished", "killed", "removed", "stopped"):
+                    healthy = False
+                    break  # Abnormal teardown: there is no complete local window.
+                # Run one last poll at/after the deadline instead of stopping
+                # before it. completed_at is set only after local finalization.
+                final_poll = bool(submission.completed_at and
+                    submission.completed_at + timedelta(minutes=POLLING_TIME_MINUTES) <= datetime.utcnow())
+                try:
+                    healthy = self.poll(db, submission) is True and healthy
+                    db.commit()
+                except Exception as exc:
+                    db.rollback()
+                    healthy = False
+                    logger.exception("EDR cloud poll failed for submission %s: %s", submission_id, exc)
+                if final_poll:
+                    break
+                time.sleep(POLL_INTERVAL_SECONDS)
 
-            # sleep a bit before next poll
-            time.sleep(POLL_INTERVAL_SECONDS)
-
-        # We finished. Close alerts
-        db.refresh(submission)
-        submission.absorber_status = "finished"
-        self.finish_monitoring(db, submission)
-        db.commit()
-        db.close()
+            db.refresh(submission)
+            if submission.created_at != attempt_started_at:
+                return
+            if self.finish_monitoring(db, submission) is not True:
+                healthy = False
+            submission.absorber_status = "finished" if healthy else "error"
+            # A failed local final read must not be hidden by healthy cloud
+            # polling. The conditional writer also protects existing detections.
+            set_edr_verdict(db, submission, "not_detected" if healthy else "observation_failed", expected_created_at=attempt_started_at)
+            db.commit()
+        except Exception:
+            db.rollback()
+            logger.exception("EDR cloud monitor failed for submission %s", submission_id)
+            db.refresh(submission)
+            if submission.created_at != attempt_started_at:
+                return
+            submission.absorber_status = "error"
+            set_edr_verdict(db, submission, "observation_failed", expected_created_at=attempt_started_at)
+            db.commit()
+        finally:
+            db.close()
 
 
     def store_alerts(self, db: Session, submission: Submission, alerts: List[SubmissionAlert]) -> bool:
@@ -95,8 +121,7 @@ class EdrCloud:
             logger.info(f"submission {submission.id}: New alert stored: {alert.alert_id}")
 
         if len(alerts) > 0:
-            if submission.edr_verdict != "file_detected":
-                submission.edr_verdict = "detected"
+            set_edr_verdict(db, submission, "detected")
             db.commit()
 
         return True

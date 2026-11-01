@@ -68,7 +68,10 @@ class ElasticCloudClient:
         if response.status_code >= 400:
             raise RuntimeError(f"Elastic API GET {url} failed: {response.status_code} {response.text}")
         
-        return response.json().get("hits", {}).get("hits", [])
+        data = response.json()
+        if data.get("timed_out") or data.get("_shards", {}).get("failed", 0):
+            raise RuntimeError("Elastic alert search was incomplete (timeout or failed shards)")
+        return data.get("hits", {}).get("hits", [])
     
 
 

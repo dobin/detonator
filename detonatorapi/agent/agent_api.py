@@ -93,11 +93,11 @@ class AgentApi:
         return FeedbackContainer.ok()
 
     
-    def KillProcess(self) -> FeedbackContainer[None]:
+    def KillProcess(self, stop_collection: bool = True) -> FeedbackContainer[None]:
         # kill running process
         url = self.agent_url + "/api/execute/kill"
         try:
-            response = requests.post(url)
+            response = requests.post(url, params={"stop_collection": str(stop_collection).lower()}, timeout=30)
             if response.status_code != 200:
                 error_msg = f"kill error: {response.status_code} {response.text}"
                 logger.warning(f"Agent: {error_msg}")
@@ -139,6 +139,9 @@ class AgentApi:
             j = response.json()
             if not isinstance(j, dict):
                 return FeedbackContainer.error("Agent execution response is not an object")
+            started = j.get("executionStarted")
+            self.execution_started = started if isinstance(started, bool) else None
+            self.detection_stage = j.get("detectionStage")
             # j.Status: string ("ok", "virus", "error")
             # j.Pid: int (0 means weirdness)
             # j.Message: optional message
@@ -151,9 +154,6 @@ class AgentApi:
             status = j.get("status", "")
             pid = j.get("pid", 0)
             message = j.get("message", "")
-            started = j.get("executionStarted")
-            self.execution_started = started if isinstance(started, bool) else None
-            self.detection_stage = j.get("detectionStage")
 
             if status == "ok":
                 if pid != 0:
@@ -236,10 +236,10 @@ class AgentApi:
             return False
         
 
-    def GetEdrAlertsResponse(self) -> Optional[EdrAlertsResponse]:
-        url = self.agent_url + "/api/logs/edr"
+    def GetEdrAlertsResponse(self, finalize: bool = False) -> Optional[EdrAlertsResponse]:
+        url = self.agent_url + ("/api/logs/edr/stop" if finalize else "/api/logs/edr")
         try:
-            response = requests.get(url)
+            response = requests.post(url, timeout=30) if finalize else requests.get(url, timeout=30)
             if response.status_code != 200:
                 logger.warning(f"Agent HTTP response error: {response.status_code} {response.text}")
                 return None
@@ -254,31 +254,34 @@ class AgentApi:
                 logger.warning("Agent: EDR response payload is not a dict")
                 return None
 
-            alerts_raw = data.get("alerts", [])
-            if alerts_raw is None:
-                alerts_raw = []
-
+            alerts_raw = data.get("alerts")
             if not isinstance(alerts_raw, list):
                 logger.warning("Agent: EDR alerts payload is not a list")
                 return None
 
             alerts: List[EdrAlertResponse] = []
+            complete = True
             for idx, alert in enumerate(alerts_raw):
                 if not isinstance(alert, dict):
                     logger.warning(f"Agent: Alert #{idx} is not a dict: {alert}")
+                    complete = False
                     continue
                 try:
                     alerts.append(EdrAlertResponse(**alert))
                 except TypeError as exc:
                     logger.warning(f"Agent: Alert #{idx} has unexpected shape: {exc} -- payload={alert}")
+                    complete = False
                 except Exception as exc:
                     # e.g. pydantic ValidationError for null/malformed fields
                     logger.warning(f"Agent: Alert #{idx} failed validation: {exc} -- payload={alert}")
+                    complete = False
 
             return EdrAlertsResponse(
-                success=bool(data.get("success", False)),
+                success=data.get("success") is True and complete and isinstance(data.get("detected"), bool)
+                        and isinstance(data.get("monitoringEnabled", True), bool),
                 alerts=alerts,
-                detected=bool(data.get("detected", False)),
+                detected=data.get("detected") is True or bool(alerts),
+                monitoringEnabled=data.get("monitoringEnabled", True) is True,
             )
         except requests.exceptions.RequestException as e:
             logger.warning(f"Agent HTTP response error: {e}")

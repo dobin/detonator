@@ -12,6 +12,7 @@ from detonatorapi.edr_cloud.edr_cloud import EdrCloud
 from detonatorapi.edr_cloud.edr_cloud_manager import get_relevant_edr_cloud_plugin
 from detonatorapi.agent.agent_api import AgentApi, ExecutionFeedback, FeedbackContainer
 from detonatorapi.agent.rededr_agent import RedEdrAgentApi
+from detonatorapi.edr_verdict import set_edr_verdict
 
 DO_LOCKING = True
 SLEEP_TIME_REDEDR_WARMUP = 3.0
@@ -85,6 +86,7 @@ class ConnectorBase:
             agentApi: AgentApi
             rededrApi: Optional[RedEdrAgentApi]
             agentApi, rededrApi = create_agent_apis(db_submission, thread_db)
+            agent_ip = db_submission.profile.vm_ip
 
             # DetonatorAgent: Aquire Lock (reserve the VM for us)
             if DO_LOCKING and not agentApi.AcquireLock():
@@ -112,6 +114,10 @@ class ConnectorBase:
 
             # DetonatorAgent: Submit file and start execution
             executionFeedback = submit_file_to_agent(thread_db, db_submission, agentApi)
+            cloud_pending = False
+            if executionFeedback == ExecutionFeedback.OK:
+                set_edr_verdict(thread_db, db_submission, "pending")
+                thread_db.commit()
   
             # boot cloud gatherer, if any
             #   E.g. for MDE, Elastic
@@ -124,22 +130,33 @@ class ConnectorBase:
                     db_submission_add_log(thread_db, db_submission, f"Starting EDR Cloud plugin: {edr_cloud_plugin.__class__.__name__}")
                     # It will start a new thread
                     # ENDS: on submission state change
-                    edr_cloud_plugin.InitializeClient(db_submission.profile.data)
-                    thread = threading.Thread(
-                        target=edr_cloud_plugin.monitor_loop,
-                        name=f"monitor-{submission_id}",
-                        daemon=True,
-                        args=(submission_id,)
-                    )
-                    thread.start()
-                    logger.info("Alert monitoring thread started")
+                    try:
+                        if not edr_cloud_plugin.InitializeClient(db_submission.profile.data):
+                            raise RuntimeError("EDR cloud initialization returned failure")
+                        # Publish before starting the thread so local finalization
+                        # cannot mistake a not-yet-scheduled monitor for completion.
+                        db_submission.absorber_status = "running"
+                        thread_db.commit()
+                        thread = threading.Thread(
+                            target=edr_cloud_plugin.monitor_loop,
+                            name=f"monitor-{submission_id}",
+                            daemon=True,
+                            args=(submission_id, db_submission.created_at)
+                        )
+                        thread.start()
+                        cloud_pending = True
+                        logger.info("Alert monitoring thread started")
+                    except Exception as exc:
+                        db_submission.absorber_status = "error"
+                        set_edr_verdict(thread_db, db_submission, "observation_failed")
+                        db_submission_add_log(thread_db, db_submission, f"EDR cloud initialization failed: {exc}")
 
             if executionFeedback in (ExecutionFeedback.VIRUS, ExecutionFeedback.FILE_DETECTED, ExecutionFeedback.LAUNCH_BLOCKED):
                 # Only explicit pre-launch evidence qualifies as file_detected.
                 # Explorer may have launched a short-lived process before losing
                 # track of it; legacy agents do not report a stage at all.
                 db_submission.agent_phase = "no_execution" if agentApi.execution_started is False else "launch_unconfirmed"
-                db_submission.edr_verdict = "file_detected" if executionFeedback == ExecutionFeedback.FILE_DETECTED else "detected"
+                set_edr_verdict(thread_db, db_submission, "file_detected" if executionFeedback == ExecutionFeedback.FILE_DETECTED else "detected")
                 thread_db.commit()
 
                 # Give windows some time to deliver the ETW events for the file detection
@@ -147,6 +164,7 @@ class ConnectorBase:
 
                 # absorb new events from DetonatorAgent produced by the EDR locally
                 absorb_agent_edr_data(thread_db, db_submission, agentApi)
+                absorb_agent_edr_data(thread_db, db_submission, agentApi, finalize=True, cloud_pending=cloud_pending)
 
                 if executionFeedback == ExecutionFeedback.FILE_DETECTED:
                     detection_message = "detected before launch (file_detected; no execution)"
@@ -160,24 +178,21 @@ class ConnectorBase:
                 # No write, no execution, something went wrong
                 logger.error(f"Error when executing file: {db_submission.file.filename}")
                 db_submission.agent_phase = "error"
-                db_submission.edr_verdict = "error"
+                set_edr_verdict(thread_db, db_submission, "error")
+                # Collection starts before writing; even launch errors need an
+                # explicit stop, without claiming a negative detection result.
+                absorb_agent_edr_data(thread_db, db_submission, agentApi, finalize=True)
                 db_submission_add_log(thread_db, db_submission, f"File {db_submission.file.filename} execution failed to start")
                 thread_db.commit()
             elif executionFeedback == ExecutionFeedback.OK:
                 # process is being executed. 
                 db_submission.agent_phase = "executing"
-                db_submission.edr_verdict = "pending"
                 db_submission_add_log(thread_db, db_submission, f"Success executing file {db_submission.file.filename}")
                 db_submission_add_log(thread_db, db_submission, f"Waiting, runtime of {db_submission.runtime} seconds...")
                 thread_db.commit()
 
-                # boot the agent local EDR data gatherer thread
-                # this will regularly update: submission.alerts
-                #   (especially for long running processes)
-                # BUT: we gonna overwrite it at the end of the function
-                # ALSO: we dont create submission.alerts and submission.edr_verdict in here
-                # ENDS: on submission state change
-                # With proxmox, this will only run as long as the VM is alive (i.e. processing = process executing)
+                # Poll cumulative local EDR evidence without finalizing a
+                # negative result while execution/observation is still active.
                 db_submission_add_log(thread_db, db_submission, f"Starting local EDR data gatherer")
 
                 # let it cook
@@ -196,16 +211,10 @@ class ConnectorBase:
                     # absorb new events from DetonatorAgent produced by the EDR locally
                     absorb_agent_edr_data(thread_db, db_submission, agentApi)
                 
-                # enough execution.
-                db_submission_add_log(thread_db, db_submission, f"Finished execution")
+                db_submission_add_log(thread_db, db_submission, "Runtime ended; collecting delayed EDR alerts")
                 if db_submission.agent_phase == "executing":
-                    # keep "no_execution", "stop", and possibly others
-                    db_submission.agent_phase = "finished"
+                    db_submission.agent_phase = "observing"
                 thread_db.commit()
-
-                # give some time for windows to scan, deliver the virus ETW alert events n stuff
-                # for short runtimes (or events at the end of runtime)
-                time.sleep(SLEEP_TIME_POST_SUBMISSION)
 
                 # Get RedEdr Events & Logs
                 #   before killing the process (no shutdown events)
@@ -215,11 +224,25 @@ class ConnectorBase:
                     db_submission.rededr_logs = rededrApi.GetAgentLogs() or ""
 
                 # kill process
-                stop_result = agentApi.KillProcess()
+                stop_result = agentApi.KillProcess(stop_collection=False)
                 if stop_result:
                     db_submission_add_log(thread_db, db_submission, f"Process successfully killed")
                 else:
                     db_submission_add_log(thread_db, db_submission, f"Error: Could not kill process: {stop_result.error_message}")
+
+                # Killing the launcher does not end AV/EDR observation. Keep
+                # reading through the full grace period, then freeze the window
+                # and ingest the final cumulative response before VM teardown.
+                grace_elapsed = 0.0
+                while grace_elapsed < SLEEP_TIME_POST_SUBMISSION:
+                    interval = min(SLEEP_INTERVAL_PROCESSING, SLEEP_TIME_POST_SUBMISSION - grace_elapsed)
+                    time.sleep(interval)
+                    grace_elapsed += interval
+                    absorb_agent_edr_data(thread_db, db_submission, agentApi)
+                absorb_agent_edr_data(thread_db, db_submission, agentApi, finalize=True, cloud_pending=cloud_pending)
+                if db_submission.agent_phase == "observing":
+                    db_submission.agent_phase = "finished"
+                thread_db.commit()
 
                 # Grab process output
                 db_submission.process_output = agentApi.GetProcessOutput() or ""

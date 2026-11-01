@@ -2,11 +2,24 @@
 import importlib.util
 import sys
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock, patch
+from sqlalchemy import Column, DateTime, Integer, String, create_engine
+from sqlalchemy.orm import declarative_base, sessionmaker
 
 from detonatorapi.agent.agent_api import AgentApi, ExecutionFeedback
+
+
+def apply_test_verdict(db, submission, verdict, expected_created_at=None):
+    """In-memory object adapter; SQL concurrency rules are tested separately."""
+    current = submission.edr_verdict
+    if current == "file_detected" or current == "detected" and verdict != "file_detected":
+        return
+    if current in ("observation_failed", "error") and verdict in ("pending", "not_detected", "monitoring_disabled"):
+        return
+    submission.edr_verdict = verdict
 
 
 class TestExecutionDetectionContract(unittest.TestCase):
@@ -67,6 +80,9 @@ class TestDetectionVerdicts(unittest.TestCase):
             "detonatorapi.settings": settings,
             "detonatorapi.db_interface": db_interface,
         }
+        verdict_module = ModuleType("detonatorapi.edr_verdict")
+        setattr(verdict_module, "set_edr_verdict", apply_test_verdict)
+        replacements["detonatorapi.edr_verdict"] = verdict_module
         root = Path(__file__).resolve().parents[1]
         with patch.dict(sys.modules, replacements):
             spec = importlib.util.spec_from_file_location("_test_agent_interface", root / "detonatorapi/agent/agent_interface.py")
@@ -90,7 +106,7 @@ class TestDetectionVerdicts(unittest.TestCase):
             with self.subTest(verdict=verdict):
                 submission = SimpleNamespace(id=1, alerts=[], edr_verdict=verdict)
                 api = Mock()
-                api.GetEdrAlertsResponse.return_value = SimpleNamespace(alerts=[], detected=False)
+                api.GetEdrAlertsResponse.return_value = SimpleNamespace(alerts=[], detected=False, success=True)
                 self.interface.absorb_agent_edr_data(Mock(), submission, api)
                 self.assertEqual(submission.edr_verdict, verdict)
 
@@ -103,7 +119,7 @@ class TestDetectionVerdicts(unittest.TestCase):
         )
         for feedback, started, verdict, phase in cases:
             with self.subTest(feedback=feedback, started=started):
-                submission = SimpleNamespace(id=1, file=SimpleNamespace(filename="sample.exe"), profile=SimpleNamespace(data={}))
+                submission = SimpleNamespace(id=1, edr_verdict="", created_at=datetime.utcnow(), file=SimpleNamespace(filename="sample.exe"), profile=SimpleNamespace(data={}, vm_ip="127.0.0.1"))
                 db = Mock()
                 db.get.return_value = submission
                 api = Mock(execution_started=started)
@@ -119,6 +135,260 @@ class TestDetectionVerdicts(unittest.TestCase):
                     self.connector.ConnectorBase().process(1)
                 self.assertEqual(submission.edr_verdict, verdict)
                 self.assertEqual(submission.agent_phase, phase)
+
+    def test_empty_live_poll_remains_pending(self):
+        submission = SimpleNamespace(id=1, alerts=[], edr_verdict="pending")
+        api = Mock()
+        api.GetEdrAlertsResponse.return_value = SimpleNamespace(alerts=[], detected=False, success=True)
+        self.interface.absorb_agent_edr_data(Mock(), submission, api)
+        self.assertEqual(submission.edr_verdict, "pending")
+
+    def test_failed_live_poll_does_not_assign_negative_verdict(self):
+        for response in (None, SimpleNamespace(alerts=[], detected=False, success=False)):
+            submission = SimpleNamespace(id=1, alerts=[], edr_verdict="pending")
+            api = Mock()
+            api.GetEdrAlertsResponse.return_value = response
+            self.assertFalse(self.interface.absorb_agent_edr_data(Mock(), submission, api))
+            self.assertEqual(submission.edr_verdict, "pending")
+
+    def test_finalization_distinguishes_negative_failed_disabled_and_cloud_pending(self):
+        for success, enabled, cloud, expected in (
+            (True, True, False, "not_detected"),
+            (False, True, False, "observation_failed"),
+            (True, False, False, "monitoring_disabled"),
+            (True, True, True, "pending"),
+            (True, False, True, "pending"),
+        ):
+            with self.subTest(success=success, enabled=enabled, cloud=cloud):
+                submission = SimpleNamespace(id=1, alerts=[], edr_verdict="pending")
+                api = Mock()
+                api.GetEdrAlertsResponse.return_value = SimpleNamespace(alerts=[], detected=False, success=success, monitoringEnabled=enabled)
+                self.interface.absorb_agent_edr_data(Mock(), submission, api, finalize=True, cloud_pending=cloud)
+                self.assertEqual(submission.edr_verdict, expected)
+                api.GetEdrAlertsResponse.assert_called_once_with(finalize=True)
+
+    def test_failed_final_read_preserves_earlier_detection(self):
+        for verdict in ("file_detected", "detected"):
+            submission = SimpleNamespace(id=1, alerts=[], edr_verdict=verdict)
+            api = Mock()
+            api.GetEdrAlertsResponse.return_value = None
+            self.interface.absorb_agent_edr_data(Mock(), submission, api, finalize=True)
+            self.assertEqual(submission.edr_verdict, verdict)
+
+    def run_worker(self, *, delayed=False, cloud=None, failed_final=False):
+        submission = SimpleNamespace(id=1, alerts=[], edr_verdict="", runtime=3, agent_phase="", created_at=datetime.utcnow(),
+            profile=SimpleNamespace(data={}, vm_ip="127.0.0.1"), file=SimpleNamespace(filename="benign.exe"))
+        api, db = Mock(), Mock()
+        db.get.return_value = submission
+        calls = []
+        def kill(**kwargs):
+            self.assertEqual(submission.edr_verdict, "pending")
+            self.assertEqual(submission.agent_phase, "observing")
+            calls.append("kill")
+            return True
+        api.KillProcess.side_effect = kill
+        def read(*, finalize=False):
+            if finalize:
+                calls.append("finalize")
+            else:
+                calls.append("poll")
+            return SimpleNamespace(alerts=[], detected=delayed and "kill" in calls,
+                success=not (failed_final and finalize), monitoringEnabled=True)
+        api.GetEdrAlertsResponse.side_effect = read
+        def thread_factory(target, args=(), **kwargs):
+            # Run the process worker but leave the daemon cloud monitor queued.
+            return SimpleNamespace(start=lambda: None if kwargs.get("daemon") else target(*args))
+        with patch.object(self.connector, "get_db_direct", return_value=db), \
+             patch.object(self.connector, "create_agent_apis", return_value=(api, None)), \
+             patch.object(self.connector, "submit_file_to_agent", return_value=ExecutionFeedback.OK), \
+             patch.object(self.connector, "get_relevant_edr_cloud_plugin", return_value=cloud), \
+             patch.object(self.connector.threading, "Thread", side_effect=thread_factory), \
+             patch.object(self.connector.time, "sleep"):
+            self.connector.ConnectorBase().process(1)
+        api.KillProcess.assert_called_once_with(stop_collection=False)
+        self.assertEqual(calls[-1], "finalize")
+        self.assertGreater(calls[calls.index("kill") + 1:].count("poll"), 1)
+        return submission
+
+    def test_worker_collects_delayed_post_kill_alerts(self):
+        self.assertEqual(self.run_worker(delayed=True).edr_verdict, "detected")
+
+    def test_worker_finalizes_only_after_grace(self):
+        self.assertEqual(self.run_worker().edr_verdict, "not_detected")
+
+    def test_worker_failure_is_not_clean(self):
+        self.assertEqual(self.run_worker(failed_final=True).edr_verdict, "observation_failed")
+
+    def test_worker_keeps_cloud_verdict_pending(self):
+        cloud = Mock()
+        cloud.InitializeClient.return_value = True
+        self.assertEqual(self.run_worker(cloud=cloud).edr_verdict, "pending")
+
+
+class TestVerdictDatabaseConcurrency(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Minimal real ORM schema: exercise the actual conditional SQL updates
+        # without importing database.py or writing the user's database.
+        base = declarative_base()
+        class Submission(base):
+            __tablename__ = "submissions"
+            id = Column(Integer, primary_key=True)
+            edr_verdict = Column(String, default="pending")
+            created_at = Column(DateTime)
+        cls.model = Submission
+        cls.engine = create_engine("sqlite://")
+        base.metadata.create_all(cls.engine)
+        cls.session = sessionmaker(bind=cls.engine, expire_on_commit=False)
+        module = ModuleType("detonatorapi.database")
+        setattr(module, "Submission", Submission)
+        with patch.dict(sys.modules, {"detonatorapi.database": module}):
+            spec = importlib.util.spec_from_file_location("_test_verdict_sql", Path(__file__).resolve().parents[1] / "detonatorapi/edr_verdict.py")
+            assert spec is not None and spec.loader is not None
+            cls.verdict_module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(cls.verdict_module)
+
+    def test_stale_negative_update_cannot_erase_cloud_detection(self):
+        with self.session() as local, self.session() as cloud:
+            submission = self.model(edr_verdict="pending")
+            local.add(submission)
+            local.commit()
+            cloud_submission = cloud.get(self.model, submission.id)
+            self.verdict_module.set_edr_verdict(cloud, cloud_submission, "detected")
+            cloud.commit()
+            self.assertEqual(submission.edr_verdict, "pending")  # stale ORM state
+            self.verdict_module.set_edr_verdict(local, submission, "not_detected")
+            local.commit()
+            self.assertEqual(submission.edr_verdict, "detected")
+
+    def test_file_detection_and_observation_errors_are_not_downgraded(self):
+        for initial, proposed in (("file_detected", "detected"), ("file_detected", "pending"),
+                                  ("detected", "observation_failed"), ("observation_failed", "not_detected")):
+            with self.subTest(initial=initial, proposed=proposed), self.session() as db:
+                submission = self.model(edr_verdict=initial)
+                db.add(submission)
+                db.commit()
+                self.verdict_module.set_edr_verdict(db, submission, proposed)
+                db.commit()
+                self.assertEqual(submission.edr_verdict, initial)
+
+
+    def test_old_attempt_cannot_finalize_new_attempt(self):
+        with self.session() as db:
+            created = datetime.utcnow()
+            submission = self.model(edr_verdict="pending", created_at=created)
+            db.add(submission)
+            db.commit()
+            self.verdict_module.set_edr_verdict(db, submission, "not_detected", expected_created_at=created - timedelta(minutes=1))
+            db.commit()
+            self.assertEqual(submission.edr_verdict, "pending")
+
+
+class TestCloudObservationFinalization(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        database = ModuleType("detonatorapi.database")
+        for name in ("Submission", "SubmissionAlert", "Profile", "get_db_direct"):
+            setattr(database, name, Mock())
+        interface = ModuleType("detonatorapi.db_interface")
+        for name in ("db_submission_add_log", "db_submission_change_status_quick"):
+            setattr(interface, name, Mock())
+        verdict = ModuleType("detonatorapi.edr_verdict")
+        setattr(verdict, "set_edr_verdict", apply_test_verdict)
+        with patch.dict(sys.modules, {"detonatorapi.database": database,
+                                     "detonatorapi.db_interface": interface,
+                                     "detonatorapi.edr_verdict": verdict}):
+            spec = importlib.util.spec_from_file_location("_test_cloud", Path(__file__).resolve().parents[1] / "detonatorapi/edr_cloud/edr_cloud.py")
+            assert spec is not None and spec.loader is not None
+            cls.module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(cls.module)
+
+    def run_monitor(self, *, verdict="pending", failure=False, incomplete=False, resubmit=False, abnormal=False):
+        submission = SimpleNamespace(id=1, edr_verdict=verdict, created_at=datetime.utcnow() - timedelta(minutes=10),
+            completed_at=None if abnormal else datetime.utcnow() - timedelta(minutes=6),
+            status="error" if abnormal else "finished")
+        db = Mock()
+        db.query.return_value.filter.return_value.first.return_value = submission
+        monitor = self.module.EdrCloud()
+        def poll(db, row):
+            self.assertNotEqual(row.edr_verdict, "not_detected")
+            if resubmit:
+                row.created_at = datetime.utcnow()
+                row.completed_at = None
+                row.status = "processing"
+            if failure:
+                raise RuntimeError("cloud unavailable")
+            return not incomplete
+        monitor.poll = Mock(side_effect=poll)
+        monitor.finish_monitoring = Mock(return_value=True)
+        with patch.object(self.module, "get_db_direct", return_value=db), patch.object(self.module.time, "sleep"):
+            monitor.monitor_loop(1)
+        db.close.assert_called_once()
+        return submission, monitor
+
+    def test_cloud_performs_final_poll_before_negative_verdict(self):
+        submission, monitor = self.run_monitor()
+        self.assertEqual(submission.edr_verdict, "not_detected")
+        self.assertEqual(submission.absorber_status, "finished")
+        monitor.poll.assert_called_once()
+
+    def test_failed_or_incomplete_cloud_poll_is_not_clean(self):
+        for failure, incomplete in ((True, False), (False, True)):
+            submission, _ = self.run_monitor(failure=failure, incomplete=incomplete)
+            self.assertEqual(submission.edr_verdict, "observation_failed")
+            self.assertEqual(submission.absorber_status, "error")
+
+    def test_cloud_cannot_erase_local_detection_or_failure(self):
+        for verdict in ("file_detected", "detected", "observation_failed"):
+            submission, _ = self.run_monitor(verdict=verdict)
+            self.assertEqual(submission.edr_verdict, verdict)
+
+    def test_old_cloud_monitor_does_not_finalize_resubmitted_row(self):
+        submission, monitor = self.run_monitor(resubmit=True)
+        self.assertEqual(submission.edr_verdict, "pending")
+        monitor.finish_monitoring.assert_not_called()
+
+    def test_cloud_exits_failed_if_local_worker_never_completed(self):
+        submission, monitor = self.run_monitor(abnormal=True)
+        self.assertEqual(submission.edr_verdict, "observation_failed")
+        monitor.poll.assert_not_called()
+
+
+class TestEdrResponseHealth(unittest.TestCase):
+    def read(self, payload, finalize=False, status_code=200):
+        api = AgentApi("127.0.0.1")
+        response = Mock(status_code=status_code)
+        response.json.return_value = payload
+        with patch("detonatorapi.agent.agent_api.requests.get", return_value=response) as get, \
+             patch("detonatorapi.agent.agent_api.requests.post", return_value=response) as post:
+            result = api.GetEdrAlertsResponse(finalize=finalize)
+        return result, get, post
+
+    def test_finalization_uses_explicit_stop_endpoint(self):
+        result, get, post = self.read({"success": True, "detected": False, "alerts": []}, finalize=True)
+        assert result is not None
+        self.assertTrue(result.success)
+        get.assert_not_called()
+        post.assert_called_once_with("http://127.0.0.1:8080/api/logs/edr/stop", timeout=30)
+
+    def test_string_booleans_and_malformed_alerts_are_not_healthy(self):
+        for payload in ({"success": "false", "detected": False, "alerts": []},
+                        {"success": True, "detected": False},
+                        {"success": True, "detected": False, "alerts": None},
+                        {"success": True, "detected": "false", "alerts": []},
+                        {"success": True, "detected": False, "alerts": [{"invalid": "alert"}]}):
+            result, _, _ = self.read(payload)
+            self.assertTrue(result is None or not result.success)
+
+    def test_disabled_monitoring_is_preserved(self):
+        result, _, _ = self.read({"success": True, "detected": False, "alerts": [], "monitoringEnabled": False})
+        assert result is not None
+        self.assertTrue(result.success)
+        self.assertFalse(result.monitoringEnabled)
+
+    def test_old_agent_without_stop_endpoint_cannot_produce_final_negative(self):
+        result, _, _ = self.read({}, finalize=True, status_code=404)
+        self.assertIsNone(result)
 
 
 if __name__ == "__main__":

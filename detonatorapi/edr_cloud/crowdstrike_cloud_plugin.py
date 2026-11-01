@@ -65,7 +65,9 @@ class CloudCrowdstrikePlugin(EdrCloud):
             alerts: List[SubmissionAlert] = self.convert_crowdstrike_alerts(cs_alerts)
             self.store_alerts(db, submission, alerts)
         except Exception as exc:
+            db.rollback()
             db_submission_add_log(db, submission, f"CROWDSTRIKE poll: failed: {exc}")
+            return False
 
         return True
 

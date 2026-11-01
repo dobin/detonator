@@ -183,6 +183,7 @@ class EdrAlertsResponse(BaseModel):
     success: bool
     alerts: List[EdrAlertResponse]
     detected: bool
+    monitoringEnabled: bool = True
 
 
 SubmissionResponse.update_forward_refs()

@@ -46,7 +46,7 @@ class CrowdstrikeCloudClient:
         then retrieves full alert details for the matching IDs.
         """
         if not hostname:
-            return []
+            raise ValueError("Hostname is required to observe CrowdStrike alerts")
 
         # Build FQL filter: hostname + time range
         start_iso = start_time.strftime("%Y-%m-%dT%H:%M:%SZ")
