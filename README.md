@@ -126,6 +126,13 @@ $ curl http://localhost:8000/api/submissions/1 | jq
 
 ## Detailed DetonatorCmd Usage
 
+### Write-time versus launch-time detection
+
+`file_detected` means the agent confirmed AV detection before attempting to
+launch the dropped file. AV evidence received during a failed/unconfirmed launch
+is `detected`, not `file_detected`. The agent response and submission server logs
+distinguish these stages.
+
 ```
 (detonator) $ python -m detonatorcmd  --help
 usage: __main__.py [-h] [--url URL] [--profilepassword PROFILEPASSWORD] [--adminpassword ADMINPASSWORD] [--profile PROFILE] [--file-comment FILE_COMMENT]

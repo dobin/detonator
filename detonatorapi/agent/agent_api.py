@@ -14,6 +14,8 @@ class ExecutionFeedback(Enum):
     OK = 0,
     ERROR = 1,
     VIRUS = 2
+    FILE_DETECTED = 3
+    LAUNCH_BLOCKED = 4
 
 
 # Note: Copy from https://github.com/dobin/AgentUi/blob/main/rededrapi.py
@@ -21,6 +23,8 @@ class ExecutionFeedback(Enum):
 class AgentApi:
     def __init__(self, agent_ip: str, agent_port: int = 8080):
         self.agent_url = "http://" + agent_ip + ":" + str(agent_port)
+        self.execution_started: Optional[bool] = None
+        self.detection_stage: Optional[str] = None
 
 
     def IsInUse(self) -> bool:
@@ -108,6 +112,8 @@ class AgentApi:
 
     def ExecFile(self, filename: str, file_data: bytes, drop_path: str, exec_arguments: str, execution_mode: str) -> FeedbackContainer[ExecutionFeedback]:
         url = self.agent_url + "/api/execute/exec"
+        self.execution_started = None
+        self.detection_stage = None
         
         xor_key = random.randint(64, 255)
         encrypted_data = bytes([b ^ xor_key for b in file_data])
@@ -131,6 +137,8 @@ class AgentApi:
             
             # its json response for both 200 and 500
             j = response.json()
+            if not isinstance(j, dict):
+                return FeedbackContainer.error("Agent execution response is not an object")
             # j.Status: string ("ok", "virus", "error")
             # j.Pid: int (0 means weirdness)
             # j.Message: optional message
@@ -143,6 +151,9 @@ class AgentApi:
             status = j.get("status", "")
             pid = j.get("pid", 0)
             message = j.get("message", "")
+            started = j.get("executionStarted")
+            self.execution_started = started if isinstance(started, bool) else None
+            self.detection_stage = j.get("detectionStage")
 
             if status == "ok":
                 if pid != 0:
@@ -159,12 +170,18 @@ class AgentApi:
                 logger.warning(f"Agent: File {filename} error when executing: {message}")
                 return FeedbackContainer.ok(ExecutionFeedback.ERROR)
             elif status == "virus":
-                logger.info(f"Agent: File {filename} is detected as malware")
+                logger.info(f"Agent: File {filename} detected at stage {self.detection_stage or 'unknown'}: {message}")
+                logger.info(f"Agent detection evidence: {j.get('detectionEvidence')}, native code: {j.get('nativeErrorCode')}")
+                if self.detection_stage == "write" and self.execution_started is False:
+                    return FeedbackContainer.ok(ExecutionFeedback.FILE_DETECTED)
+                if self.detection_stage == "launch":
+                    return FeedbackContainer.ok(ExecutionFeedback.LAUNCH_BLOCKED)
+                # Legacy agents conflate write detection and launch blocking.
+                # Preserve their positive detection, but do not invent a stage.
                 return FeedbackContainer.ok(ExecutionFeedback.VIRUS)
             else: 
                 logger.warning(f"Agent: Unknown status in ExecFile response: {status}")
-                # we ignore
-                return FeedbackContainer.ok(ExecutionFeedback.OK)
+                return FeedbackContainer.error(f"Unknown agent execution status: {status}")
 
         except requests.exceptions.RequestException as e:
             error_msg = f"Request exception: {e}"

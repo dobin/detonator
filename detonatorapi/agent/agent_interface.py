@@ -120,8 +120,8 @@ def absorb_agent_edr_data(db, db_submission: Submission, agentApi: AgentApi):
         )
         db_submission.alerts.append(db_alert)
 
-    if db_submission.edr_verdict == "file_detected":
-        logger.info(f"Submission {db_submission.id}: EDR logs indicate: file_detected (already set)")
+    if db_submission.edr_verdict in ("file_detected", "detected"):
+        logger.info(f"Submission {db_submission.id}: preserving positive verdict {db_submission.edr_verdict}")
     else:
         if edrAlertsResponse.detected:
             logger.info(f"Submission {db_submission.id}: EDR logs indicate: detected")

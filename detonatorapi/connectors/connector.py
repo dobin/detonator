@@ -118,7 +118,7 @@ class ConnectorBase:
             # It will grab the EDR events in the background
             #   even if the VM has been shutdown already
             # THREAD ENDS: based on time after submission ends
-            if executionFeedback == ExecutionFeedback.VIRUS or executionFeedback == ExecutionFeedback.OK:
+            if executionFeedback in (ExecutionFeedback.VIRUS, ExecutionFeedback.FILE_DETECTED, ExecutionFeedback.LAUNCH_BLOCKED, ExecutionFeedback.OK):
                 edr_cloud_plugin: Optional[EdrCloud] = get_relevant_edr_cloud_plugin(db_submission.profile.data)
                 if edr_cloud_plugin is not None:
                     db_submission_add_log(thread_db, db_submission, f"Starting EDR Cloud plugin: {edr_cloud_plugin.__class__.__name__}")
@@ -134,10 +134,13 @@ class ConnectorBase:
                     thread.start()
                     logger.info("Alert monitoring thread started")
 
-            if executionFeedback == ExecutionFeedback.VIRUS:
-                # Not executed, detected on file-write
-                db_submission.agent_phase = "no_execution"
-                db_submission.edr_verdict = "file_detected"
+            if executionFeedback in (ExecutionFeedback.VIRUS, ExecutionFeedback.FILE_DETECTED, ExecutionFeedback.LAUNCH_BLOCKED):
+                # Only explicit pre-launch evidence qualifies as file_detected.
+                # Explorer may have launched a short-lived process before losing
+                # track of it; legacy agents do not report a stage at all.
+                db_submission.agent_phase = "no_execution" if agentApi.execution_started is False else "launch_unconfirmed"
+                db_submission.edr_verdict = "file_detected" if executionFeedback == ExecutionFeedback.FILE_DETECTED else "detected"
+                thread_db.commit()
 
                 # Give windows some time to deliver the ETW events for the file detection
                 time.sleep(SLEEP_TIME_ETW_DELIVERY)
@@ -145,7 +148,13 @@ class ConnectorBase:
                 # absorb new events from DetonatorAgent produced by the EDR locally
                 absorb_agent_edr_data(thread_db, db_submission, agentApi)
 
-                db_submission_add_log(thread_db, db_submission, f"File {db_submission.file.filename} is detected as malware when writing to disk (no execution)")
+                if executionFeedback == ExecutionFeedback.FILE_DETECTED:
+                    detection_message = "detected before launch (file_detected; no execution)"
+                elif executionFeedback == ExecutionFeedback.LAUNCH_BLOCKED:
+                    detection_message = "detected during a failed or unconfirmed launch (not a write-time detection)"
+                else:
+                    detection_message = "detected; legacy agent did not report whether detection occurred on write or launch"
+                db_submission_add_log(thread_db, db_submission, f"File {db_submission.file.filename}: {detection_message}")
                 thread_db.commit()
             elif executionFeedback is ExecutionFeedback.ERROR:
                 # No write, no execution, something went wrong
