@@ -70,205 +70,7 @@ class ConnectorBase:
 
     def process(self, submission_id: int, pre_wait: int = 0):
         def process_thread(submission_id: int):
-            # TODO This is to handle Azure VM startup weirdness
-            # Just because we could connect, doesnt mean we want to immediately process
-            # Let the VM start up for a bit
-            time.sleep(pre_wait)
-
-            # Get the db submission
-            thread_db = get_db_direct()
-            db_submission: Submission = thread_db.get(Submission, submission_id)
-            if not db_submission:
-                logger.error(f"Submission {submission_id} not found")
-                return
-
-            # Get Agent APIs
-            agentApi: AgentApi
-            rededrApi: Optional[RedEdrAgentApi]
-            agentApi, rededrApi = create_agent_apis(db_submission, thread_db)
-            agent_ip = db_submission.profile.vm_ip
-
-            # DetonatorAgent: Aquire Lock (reserve the VM for us)
-            if DO_LOCKING and not agentApi.AcquireLock():
-                db_submission_add_log(thread_db, db_submission, f"Error: Failed to acquire lock on DetonatorAgent at {agent_ip}")
-                thread_db.close()
-                return
-
-            # DetonatorAgent: Clear previous logs
-            if not agentApi.ClearAgentLogs():
-                db_submission_add_log(thread_db, db_submission, f"Warning: Could not clear Agent logs on DetonatorAgent at {agent_ip}")
-
-            # RedEdr: Set the new process name we gonna trace
-            if rededrApi is not None:
-                filename_trace = db_submission.file.filename
-                #filename_trace = filename.rsplit('.', 1)[0] # remove file extension for trace
-                trace_result = rededrApi.StartTrace([filename_trace])
-                if not trace_result:
-                    db_submission_add_log(thread_db, db_submission, f"RedEdr: Error could not start trace: {trace_result.error_message}")
-                    rededrApi = None
-                    # Ignore failed/missing RedEdr, lets still do the rest
-                else:
-                    db_submission_add_log(thread_db, db_submission, f"RedEdr: Start trace for process: {filename_trace}")
-                    # let RedEdr boot up
-                    #time.sleep(SLEEP_TIME_REDEDR_WARMUP)
-
-            # DetonatorAgent: Submit file and start execution
-            executionFeedback = submit_file_to_agent(thread_db, db_submission, agentApi)
-            cloud_pending = False
-            if executionFeedback == ExecutionFeedback.OK:
-                set_edr_verdict(thread_db, db_submission, "pending")
-                thread_db.commit()
-  
-            # boot cloud gatherer, if any
-            #   E.g. for MDE, Elastic
-            # It will grab the EDR events in the background
-            #   even if the VM has been shutdown already
-            # THREAD ENDS: based on time after submission ends
-            if executionFeedback in (ExecutionFeedback.VIRUS, ExecutionFeedback.FILE_DETECTED, ExecutionFeedback.LAUNCH_BLOCKED, ExecutionFeedback.OK):
-                edr_cloud_plugin: Optional[EdrCloud] = get_relevant_edr_cloud_plugin(db_submission.profile.data)
-                if edr_cloud_plugin is not None:
-                    db_submission_add_log(thread_db, db_submission, f"Starting EDR Cloud plugin: {edr_cloud_plugin.__class__.__name__}")
-                    # It will start a new thread
-                    # ENDS: on submission state change
-                    try:
-                        if not edr_cloud_plugin.InitializeClient(db_submission.profile.data):
-                            raise RuntimeError("EDR cloud initialization returned failure")
-                        # Publish before starting the thread so local finalization
-                        # cannot mistake a not-yet-scheduled monitor for completion.
-                        db_submission.absorber_status = "running"
-                        thread_db.commit()
-                        thread = threading.Thread(
-                            target=edr_cloud_plugin.monitor_loop,
-                            name=f"monitor-{submission_id}",
-                            daemon=True,
-                            args=(submission_id, db_submission.created_at)
-                        )
-                        thread.start()
-                        cloud_pending = True
-                        logger.info("Alert monitoring thread started")
-                    except Exception as exc:
-                        db_submission.absorber_status = "error"
-                        set_edr_verdict(thread_db, db_submission, "observation_failed")
-                        db_submission_add_log(thread_db, db_submission, f"EDR cloud initialization failed: {exc}")
-
-            if executionFeedback in (ExecutionFeedback.VIRUS, ExecutionFeedback.FILE_DETECTED, ExecutionFeedback.LAUNCH_BLOCKED):
-                # Only explicit pre-launch evidence qualifies as file_detected.
-                # Explorer may have launched a short-lived process before losing
-                # track of it; legacy agents do not report a stage at all.
-                db_submission.agent_phase = "no_execution" if agentApi.execution_started is False else "launch_unconfirmed"
-                set_edr_verdict(thread_db, db_submission, "file_detected" if executionFeedback == ExecutionFeedback.FILE_DETECTED else "detected")
-                thread_db.commit()
-
-                # Give windows some time to deliver the ETW events for the file detection
-                time.sleep(SLEEP_TIME_ETW_DELIVERY)
-
-                # absorb new events from DetonatorAgent produced by the EDR locally
-                absorb_agent_edr_data(thread_db, db_submission, agentApi)
-                absorb_agent_edr_data(thread_db, db_submission, agentApi, finalize=True, cloud_pending=cloud_pending)
-
-                if executionFeedback == ExecutionFeedback.FILE_DETECTED:
-                    detection_message = "detected before launch (file_detected; no execution)"
-                elif executionFeedback == ExecutionFeedback.LAUNCH_BLOCKED:
-                    detection_message = "detected during a failed or unconfirmed launch (not a write-time detection)"
-                else:
-                    detection_message = "detected; legacy agent did not report whether detection occurred on write or launch"
-                db_submission_add_log(thread_db, db_submission, f"File {db_submission.file.filename}: {detection_message}")
-                thread_db.commit()
-            elif executionFeedback is ExecutionFeedback.ERROR:
-                # No write, no execution, something went wrong
-                logger.error(f"Error when executing file: {db_submission.file.filename}")
-                db_submission.agent_phase = "error"
-                set_edr_verdict(thread_db, db_submission, "error")
-                # Collection starts before writing; even launch errors need an
-                # explicit stop, without claiming a negative detection result.
-                absorb_agent_edr_data(thread_db, db_submission, agentApi, finalize=True)
-                db_submission_add_log(thread_db, db_submission, f"File {db_submission.file.filename} execution failed to start")
-                thread_db.commit()
-            elif executionFeedback == ExecutionFeedback.OK:
-                # process is being executed. 
-                db_submission.agent_phase = "executing"
-                db_submission_add_log(thread_db, db_submission, f"Success executing file {db_submission.file.filename}")
-                db_submission_add_log(thread_db, db_submission, f"Waiting, runtime of {db_submission.runtime} seconds...")
-                thread_db.commit()
-
-                # Poll cumulative local EDR evidence without finalizing a
-                # negative result while execution/observation is still active.
-                db_submission_add_log(thread_db, db_submission, f"Starting local EDR data gatherer")
-
-                # let it cook
-                runtime = db_submission.runtime
-                elapsed = 0
-                while elapsed < runtime:
-                    time.sleep(SLEEP_INTERVAL_PROCESSING)
-                    elapsed += SLEEP_INTERVAL_PROCESSING
-
-                    # Refresh submission state to check if it's still executing
-                    thread_db.refresh(db_submission)
-                    if db_submission.agent_phase != "executing":
-                        db_submission_add_log(thread_db, db_submission, f"Execution interrupted at {min(elapsed, runtime)}/{runtime} seconds - agent_phase changed to {db_submission.agent_phase}")
-                        break
-
-                    # absorb new events from DetonatorAgent produced by the EDR locally
-                    absorb_agent_edr_data(thread_db, db_submission, agentApi)
-                
-                db_submission_add_log(thread_db, db_submission, "Runtime ended; collecting delayed EDR alerts")
-                if db_submission.agent_phase == "executing":
-                    db_submission.agent_phase = "observing"
-                thread_db.commit()
-
-                # Get RedEdr Events & Logs
-                #   before killing the process (no shutdown events)
-                if rededrApi is not None:
-                    logger.info("Gather EDR events and logs from RedEdr")
-                    db_submission.rededr_events = rededrApi.GetEvents() or ""
-                    db_submission.rededr_logs = rededrApi.GetAgentLogs() or ""
-
-                # kill process
-                stop_result = agentApi.KillProcess(stop_collection=False)
-                if stop_result:
-                    db_submission_add_log(thread_db, db_submission, f"Process successfully killed")
-                else:
-                    db_submission_add_log(thread_db, db_submission, f"Error: Could not kill process: {stop_result.error_message}")
-
-                # Killing the launcher does not end AV/EDR observation. Keep
-                # reading through the full grace period, then freeze the window
-                # and ingest the final cumulative response before VM teardown.
-                grace_elapsed = 0.0
-                while grace_elapsed < SLEEP_TIME_POST_SUBMISSION:
-                    interval = min(SLEEP_INTERVAL_PROCESSING, SLEEP_TIME_POST_SUBMISSION - grace_elapsed)
-                    time.sleep(interval)
-                    grace_elapsed += interval
-                    absorb_agent_edr_data(thread_db, db_submission, agentApi)
-                absorb_agent_edr_data(thread_db, db_submission, agentApi, finalize=True, cloud_pending=cloud_pending)
-                if db_submission.agent_phase == "observing":
-                    db_submission.agent_phase = "finished"
-                thread_db.commit()
-
-                # Grab process output
-                db_submission.process_output = agentApi.GetProcessOutput() or ""
-
-            # Gather logs from Agent
-            db_submission.agent_logs = agentApi.GetAgentLogs() or ""
-            
-            # RedEdr: stop trace (probably doesnt do much)
-            if rededrApi is not None:
-                rededrApi.StopTrace()
-
-            # DetonatorAgent: Unlock (the VM)
-            if DO_LOCKING:
-                logger.info("Attempt to release lock")
-                release_result = agentApi.ReleaseLock()
-                if not release_result:
-                    db_submission_add_log(thread_db, db_submission, f"Error: Could not release lock on Agent at: {release_result.error_message}")
-                else:
-                    db_submission_add_log(thread_db, db_submission, f"Successfully released lock")
-
-            db_submission.completed_at = datetime.utcnow()
-            db_submission_add_log(thread_db, db_submission, f"All information gathered from Agents, processing logs...")
-
-            db_submission_change_status(submission_id, "processed")
-            thread_db.commit()
-            thread_db.close()
+            _process_submission(submission_id, pre_wait)
 
         threading.Thread(target=process_thread, args=(submission_id, )).start()
 
@@ -281,6 +83,191 @@ class ConnectorBase:
 
     def kill(self, submission_id: int):
         raise NotImplementedError("This method should be overridden by subclasses")
+
+
+def _process_submission(submission_id: int, pre_wait: int):
+    db = None
+    submission = None
+    agent = None
+    rededr = None
+    lock_acquired = False
+    attempted = False
+    cleaned = False
+    finalized = False
+    trace_requested = False
+    cloud_pending = False
+    failed = False
+    failure_messages = []
+
+    def step(label, action):
+        """Independent recovery actions: one failure must not skip the rest."""
+        try:
+            result = action()
+            if result is None or not result:
+                detail = getattr(result, "error_message", None)
+                raise RuntimeError(detail or f"{label} returned failure")
+            return True
+        except Exception as exc:
+            logger.exception("Submission %s: %s failed: %s", submission_id, label, exc)
+            failure_messages.append(f"{label}: {exc}")
+            return False
+
+    try:
+        time.sleep(pre_wait)
+        db = get_db_direct()
+        submission = db.get(Submission, submission_id)
+        if submission is None:
+            logger.error("Submission %s not found", submission_id)
+            return
+        agent, rededr = create_agent_apis(submission, db)
+        if DO_LOCKING:
+            lock_result = agent.AcquireLock()
+            if not lock_result:
+                raise RuntimeError(f"Could not acquire agent lock: {lock_result.error_message}")
+            lock_acquired = True
+        if not agent.ClearAgentLogs():
+            db_submission_add_log(db, submission, "Warning: could not clear agent logs")
+        if rededr is not None:
+            trace_requested = True  # Even partial trace setup needs a reset.
+            if not step("Start RedEdr trace", lambda: rededr.StartTrace([submission.file.filename])):
+                db_submission_add_log(db, submission, "Warning: RedEdr trace could not be started")
+
+        attempted = True  # A timeout can hide an accepted upload; still clean it.
+        feedback = submit_file_to_agent(db, submission, agent)
+        if agent.attempt_rejected is True:
+            # No collection/write belongs to this submission. The agent may
+            # still expose the previous run's logs and failed cleanup state.
+            attempted = False
+            raise RuntimeError("Agent rejected this attempt before starting a new collection")
+        if feedback == ExecutionFeedback.OK:
+            set_edr_verdict(db, submission, "pending")
+            submission.agent_phase = "executing"
+        elif feedback in (ExecutionFeedback.FILE_DETECTED, ExecutionFeedback.LAUNCH_BLOCKED, ExecutionFeedback.VIRUS):
+            set_edr_verdict(db, submission, "file_detected" if feedback == ExecutionFeedback.FILE_DETECTED else "detected")
+            submission.agent_phase = "no_execution" if agent.execution_started is False else "launch_unconfirmed"
+        else:
+            failed = True
+            submission.agent_phase = "error" if agent.execution_started is False else "launch_unconfirmed"
+            set_edr_verdict(db, submission, "error")
+            db_submission_add_log(db, submission, "Execution failed or its response was lost; attempting cleanup and final observation")
+        db.commit()
+
+        # An unconfirmed launch may have run despite an error/timeout response.
+        if feedback != ExecutionFeedback.ERROR or agent.execution_started is not False:
+            plugin = get_relevant_edr_cloud_plugin(submission.profile.data)
+            if plugin is not None:
+                try:
+                    if not plugin.InitializeClient(submission.profile.data):
+                        raise RuntimeError("Cloud initialization returned failure")
+                    submission.absorber_status = "running"
+                    db.commit()
+                    threading.Thread(target=plugin.monitor_loop, name=f"monitor-{submission_id}", daemon=True,
+                                     args=(submission_id, submission.created_at)).start()
+                    cloud_pending = True
+                except Exception as exc:
+                    submission.absorber_status = "error"
+                    set_edr_verdict(db, submission, "observation_failed")
+                    db_submission_add_log(db, submission, f"EDR cloud initialization failed: {exc}")
+
+        if feedback == ExecutionFeedback.OK:
+            elapsed = 0
+            while elapsed < submission.runtime:
+                interval = min(SLEEP_INTERVAL_PROCESSING, submission.runtime - elapsed)
+                time.sleep(interval)
+                elapsed += interval
+                db.refresh(submission)
+                if submission.agent_phase != "executing":
+                    break
+                absorb_agent_edr_data(db, submission, agent)
+            if submission.agent_phase == "executing":
+                submission.agent_phase = "observing"
+            db.commit()
+
+        if rededr is not None:
+            submission.rededr_events = rededr.GetEvents() or ""
+            submission.rededr_logs = rededr.GetAgentLogs() or ""
+
+        # Every accepted/possibly accepted attempt is cleanable, including AV
+        # blocks, partial writes, GUI launch errors and lost HTTP responses.
+        cleaned = step("Agent cleanup", lambda: agent.KillProcess(stop_collection=False))
+        if not cleaned:
+            cleaned = step("Retry agent cleanup", lambda: agent.KillProcess(stop_collection=False))
+        failed = failed or not cleaned
+        grace = SLEEP_TIME_POST_SUBMISSION if feedback == ExecutionFeedback.OK or agent.execution_started is not False else SLEEP_TIME_ETW_DELIVERY
+        elapsed = 0.0
+        while elapsed < grace:
+            interval = min(SLEEP_INTERVAL_PROCESSING, grace - elapsed)
+            time.sleep(interval)
+            elapsed += interval
+            absorb_agent_edr_data(db, submission, agent)
+        finalized = absorb_agent_edr_data(db, submission, agent, finalize=True, cloud_pending=cloud_pending)
+        if submission.agent_phase == "observing":
+            submission.agent_phase = "finished"
+        submission.process_output = agent.GetProcessOutput() or ""
+        submission.agent_logs = agent.GetAgentLogs() or ""
+        db.commit()
+    except Exception as exc:
+        failed = True
+        failure_messages.append(str(exc))
+        logger.exception("Processing submission %s failed", submission_id)
+        if db is not None:
+            try:
+                db.rollback()
+            except Exception:
+                logger.exception("Rollback failed for submission %s", submission_id)
+    finally:
+        # Do not depend on a healthy database to release remote resources.
+        if attempted and agent is not None:
+            if not cleaned and not finalized:
+                cleaned = step("Recovery agent cleanup", lambda: agent.KillProcess(stop_collection=False))
+                failed = failed or not cleaned
+            if not finalized:
+                # Recovery termination can itself trigger delayed alerts.
+                step("Recovery alert delivery grace", lambda: (time.sleep(SLEEP_TIME_ETW_DELIVERY), True)[1])
+                if db is not None and submission is not None:
+                    finalized = step("Final EDR collection", lambda: absorb_agent_edr_data(
+                        db, submission, agent, finalize=True, cloud_pending=cloud_pending))
+                if not finalized:
+                    # If database ingestion failed, stop the remote collection
+                    # anyway. Do not manufacture a successful final verdict.
+                    def remote_stop():
+                        response = agent.GetEdrAlertsResponse(finalize=True)
+                        return response is not None and response.success
+                    step("Remote EDR stop", remote_stop)
+                if not finalized:
+                    failed = True
+        if trace_requested and rededr is not None:
+            failed = not step("Stop RedEdr trace", rededr.StopTrace) or failed
+        released = not DO_LOCKING
+        if lock_acquired and agent is not None:
+            released = step("Release agent lock", agent.ReleaseLock)
+            failed = not released or failed
+        if db is not None:
+            try:
+                db.rollback()
+                if submission is not None:
+                    db.refresh(submission)
+                    submission.completed_at = datetime.utcnow()
+                    if failed:
+                        submission.agent_phase = "error"
+                        set_edr_verdict(db, submission, "observation_failed" if attempted else "error")
+                    db_submission_add_log(db, submission, "; ".join(failure_messages) if failure_messages else "Agent processing and cleanup completed")
+                    # Managed VMs must still stop/revert after a failed run.
+                    # Live VMs with unresolved remote resources stay reserved
+                    # instead of being silently reused by the scheduler.
+                    if attempted:
+                        submission.status = "processed" if cleaned and finalized and released else "cleanup_required"
+                    else:
+                        submission.status = "error"
+                    db.commit()
+            except Exception:
+                logger.exception("Could not persist final state for submission %s", submission_id)
+                try:
+                    db_submission_change_status(submission_id, "error", "Worker failure; see server logs")
+                except Exception:
+                    logger.exception("Fallback status update failed for submission %s", submission_id)
+            finally:
+                db.close()
 
 
 def create_agent_apis(db_submission: Submission, thread_db: Session) -> tuple[AgentApi, RedEdrAgentApi|None]:

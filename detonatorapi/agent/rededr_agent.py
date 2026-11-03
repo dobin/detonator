@@ -5,6 +5,7 @@ from typing import List, Optional, Dict
 from .feedbackcontainer import FeedbackContainer
 
 logger = logging.getLogger(__name__)
+HTTP_TIMEOUT = (3.0, 30.0)
 
 
 class RedEdrAgentApi:
@@ -16,10 +17,10 @@ class RedEdrAgentApi:
         # Reset any existing trace (just in case - remove logs etc.)
         url = self.rededr_url + "/api/trace/reset"
         try:
-            response = requests.post(url)
+            response = requests.post(url, timeout=HTTP_TIMEOUT)
             if response.status_code == 404:
                 logger.info("Agent: /api/trace/reset not found. Assuming non-RedEdr agent.")
-                return FeedbackContainer.ok()
+                return FeedbackContainer.error("RedEdr trace API is unavailable (404)")
             if response.status_code == 200:
                 #print("Response:", response.json())
                 pass
@@ -37,7 +38,7 @@ class RedEdrAgentApi:
         headers = {"Content-Type": "application/json"}
         payload = {"trace": target_names}
         try:
-            response = requests.post(url, headers=headers, json=payload)
+            response = requests.post(url, headers=headers, json=payload, timeout=HTTP_TIMEOUT)
             if response.status_code == 200:
                 #print("Response:", response.json())
                 return FeedbackContainer.ok()
@@ -54,7 +55,7 @@ class RedEdrAgentApi:
     def StopTrace(self) -> bool:
         url = self.rededr_url + "/api/trace/reset"
         try:
-            response = requests.post(url)
+            response = requests.post(url, timeout=HTTP_TIMEOUT)
             if response.status_code == 200:
                 return True
             else:
@@ -70,7 +71,7 @@ class RedEdrAgentApi:
     def GetEvents(self) -> Optional[str]:
         url = self.rededr_url + "/api/logs/rededr"
         try:
-            response = requests.get(url)
+            response = requests.get(url, timeout=HTTP_TIMEOUT)
             if response.status_code == 200:
                 data = response.text
                 return data
@@ -97,7 +98,7 @@ class RedEdrAgentApi:
     def GetAgentLogs(self) -> Optional[str]:
         url = self.rededr_url + "/api/logs/agent"
         try:
-            response = requests.get(url)
+            response = requests.get(url, timeout=HTTP_TIMEOUT)
             if response.status_code == 200:
                 data = response.text
                 return data

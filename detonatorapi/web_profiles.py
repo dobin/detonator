@@ -374,7 +374,7 @@ async def release_profile_lock(
     db: Session = Depends(get_db),
     _: None = Depends(require_auth),
 ):
-    """Release lock for a profile"""
+    """Force-release an agent lock for authenticated operator recovery."""
     db_profile = db.query(Profile).filter(Profile.id == profile_id).first()
     if db_profile is None:
         raise HTTPException(status_code=404, detail="Profile not found")
@@ -388,14 +388,17 @@ async def release_profile_lock(
         raise HTTPException(status_code=400, detail="Profile does not have IP or port configured")
     
     try:
-        # Create agent API instance and release lock
+        # This client did not acquire the lock: omit its unrelated owner token.
+        # Worker cleanup still uses the default owner-checked ReleaseLock().
         agentApi = AgentApi(vm_ip, port)
-        if agentApi.ReleaseLock():
+        if agentApi.ReleaseLock(force=True):
             logger.info(f"Successfully released lock for profile {profile_id} ({db_profile.name}) at {vm_ip}:{port}")
             return {"message": f"Lock released successfully for profile '{db_profile.name}'"}
         else:
             logger.warning(f"Failed to release lock for profile {profile_id} ({db_profile.name}) at {vm_ip}:{port}")
             raise HTTPException(status_code=500, detail="Failed to release lock on agent")
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error releasing lock for profile {profile_id}: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Error releasing lock: {str(e)}")

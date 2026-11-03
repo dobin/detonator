@@ -35,11 +35,14 @@ def connect_to_agent(submission_id) -> bool:
     url = "http://" + agent_ip + ":" + str(agent_port)
 
     try:
-        response = requests.get(url, timeout=3)
+        response = requests.get(url + "/api/lock/status", timeout=(3, 10))
+        data = response.json()
+        if response.status_code != 200 or not isinstance(data, dict) or not isinstance(data.get("in_use"), bool):
+            raise ValueError("Endpoint did not return a valid DetonatorAgent lock status")
         db_submission_add_log(thread_db, db_submission, f"Connected to agent at {url}")
         thread_db.close()
         return True
-    except requests.RequestException as e:
+    except (requests.RequestException, ValueError) as e:
         db_submission_add_log(thread_db, db_submission, f"Could not connect to agent at {url}: {e}")
         thread_db.close()
         return False
@@ -63,7 +66,6 @@ def submit_file_to_agent(thread_db: Session, db_submission: Submission, agentApi
     if not os.path.isfile(file_path):
         # Hard error, as we cant scan anything
         db_submission_add_log(thread_db, db_submission, f"Error: File {filename} not found on disk")
-        thread_db.close()
         return ExecutionFeedback.ERROR
     with open(file_path, 'rb') as f:
         file_content = f.read()

@@ -151,6 +151,23 @@ Deploy the updated DetonatorAgent alongside Detonator: final collection uses
 `POST /api/logs/edr/stop`. An older agent without this endpoint cannot establish
 a reliable final negative and will produce `observation_failed` instead.
 
+### Failure recovery and cleanup
+
+Every attempted upload is cleaned up, including blocked writes, failed launches,
+and timeouts where execution may have started without a response. Cleanup, final
+EDR collection, RedEdr reset, lock release, and database closure are independent
+recovery steps. Positive detections survive recovery errors.
+
+Managed VMs still proceed to stop/revert/delete after a failed run. A Live VM
+with unresolved cleanup remains reserved in `cleanup_required` for operator
+recovery instead of being reused. Check `agent_phase`, verdict, and server logs
+for the execution outcome; lifecycle completion alone does not imply success.
+
+Agent/RedEdr requests have finite connect/read timeouts. Uploads are never
+automatically retried, and unknown/malformed responses are failures. Owner tokens
+allow a lost lock-acquisition response to be reconciled without unlocking
+another client. Deploy both repositories together for this protocol support.
+
 ```
 (detonator) $ python -m detonatorcmd  --help
 usage: __main__.py [-h] [--url URL] [--profilepassword PROFILEPASSWORD] [--adminpassword ADMINPASSWORD] [--profile PROFILE] [--file-comment FILE_COMMENT]

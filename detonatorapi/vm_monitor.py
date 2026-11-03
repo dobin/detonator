@@ -128,6 +128,12 @@ class VMMonitorTask:
                 case "processed":
                     db_submission_change_status_quick(db, submission, "stop")
 
+                case "cleanup_required":
+                    # Revert/delete managed VMs even if agent cleanup failed.
+                    # Live VMs remain reserved for explicit operator recovery.
+                    if submission.profile.connector != "Live":
+                        db_submission_change_status_quick(db, submission, "stop")
+
                 case "stop":
                     db_submission_change_status_quick(db, submission, "stopping")
                     connector.stop(submission_id)

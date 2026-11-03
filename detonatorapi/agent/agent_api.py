@@ -4,10 +4,13 @@ from typing import List, Optional, Dict
 import json
 import logging
 import random
+from uuid import uuid4
 from .feedbackcontainer import FeedbackContainer
 from detonatorapi.schemas import EdrAlertsResponse, EdrAlertResponse
 
 logger = logging.getLogger(__name__)
+HTTP_TIMEOUT = (3.0, 30.0)  # connect/read; mutating requests are never retried
+EXECUTION_TIMEOUT = (3.0, 180.0)  # upload, AV observation and GUI startup
 
 
 class ExecutionFeedback(Enum):
@@ -25,39 +28,38 @@ class AgentApi:
         self.agent_url = "http://" + agent_ip + ":" + str(agent_port)
         self.execution_started: Optional[bool] = None
         self.detection_stage: Optional[str] = None
+        self.attempt_rejected = False
+        self._lock_owner = uuid4().hex
 
 
     def IsInUse(self) -> bool:
         # Check if Agent is locked
         url = self.agent_url + "/api/lock/status"
         try:
-            response = requests.get(url)
+            response = requests.get(url, timeout=HTTP_TIMEOUT)
             if response.status_code == 200:
                 data = response.json()
-                if "in_use" not in data:
+                if not isinstance(data, dict) or not isinstance(data.get("in_use"), bool):
                     logger.warning("Agent: CheckLock response missing 'in_use' key")
-                    return False
+                    return True  # Unknown availability must not schedule work.
 
                 is_in_use = data["in_use"]
                 return is_in_use
             else:
                 logger.warning("Agent: CheckLock error: {} {}".format(response.status_code, response.text))
-                return False
-        except requests.exceptions.RequestException as e:
+                return True
+        except (requests.exceptions.RequestException, ValueError) as e:
             logger.warning(f"Agent: CheckLock error: {e}")
-            return False
+            return True
 
 
     def IsReachable(self) -> bool:
         # Check if Agent is reachable
         try:
-            test_response = requests.get(self.agent_url, timeout=0.2)
-            #print(f"Agent {self.agent_url} test response code: {test_response.status_code}")
-            # Can also be 404, just connect is enough
-            #return test_response.status_code == 200
-            return True
-        except Exception as e:
-            #logger.info(f"Agent: Agent not reachable at {self.agent_url}: {e}")
+            response = requests.get(self.agent_url + "/api/lock/status", timeout=(0.5, 1.0))
+            data = response.json()
+            return response.status_code == 200 and isinstance(data, dict) and isinstance(data.get("in_use"), bool)
+        except (requests.exceptions.RequestException, ValueError):
             return False
         
 
@@ -65,23 +67,35 @@ class AgentApi:
         # Acquire lock
         url = self.agent_url + "/api/lock/acquire"
         try:
-            response = requests.post(url)
+            response = requests.post(url, params={"owner_token": self._lock_owner}, timeout=HTTP_TIMEOUT)
             if response.status_code != 200:
                 error_msg = f"LockAcquire failed: {response.status_code} {response.text}"
                 logger.warning(f"Agent: {error_msg}")
                 return FeedbackContainer.error(error_msg)
         except requests.exceptions.RequestException as e:
+            # The server may have acquired the lock before its response was
+            # lost. Reconcile ownership, never blindly release another client.
+            try:
+                status_response = requests.get(self.agent_url + "/api/lock/status",
+                    params={"owner_token": self._lock_owner}, timeout=HTTP_TIMEOUT)
+                status = status_response.json()
+                if status_response.status_code == 200 and isinstance(status, dict) and status.get("ownedByRequester") is True:
+                    return FeedbackContainer.ok()
+            except (requests.exceptions.RequestException, ValueError):
+                pass
             error_msg = f"LockAcquire error: {e}"
             logger.warning(f"Agent: {error_msg}")
             return FeedbackContainer.error(error_msg)
         return FeedbackContainer.ok()
     
 
-    def ReleaseLock(self) -> FeedbackContainer[None]:
-        # Release lock
+    def ReleaseLock(self, *, force: bool = False) -> FeedbackContainer[None]:
+        # Workers release only their own reservation. Explicit operator recovery
+        # omits the token so a newly constructed client can unlock a stale owner.
         url = self.agent_url + "/api/lock/release"
         try:
-            response = requests.post(url)
+            params = {} if force else {"owner_token": self._lock_owner}
+            response = requests.post(url, params=params, timeout=HTTP_TIMEOUT)
             if response.status_code != 200:
                 error_msg = f"LockRelease failed: {response.status_code} {response.text}"
                 logger.warning(f"Agent: {error_msg}")
@@ -97,11 +111,17 @@ class AgentApi:
         # kill running process
         url = self.agent_url + "/api/execute/kill"
         try:
-            response = requests.post(url, params={"stop_collection": str(stop_collection).lower()}, timeout=30)
+            response = requests.post(url, params={"stop_collection": str(stop_collection).lower()}, timeout=HTTP_TIMEOUT)
             if response.status_code != 200:
                 error_msg = f"kill error: {response.status_code} {response.text}"
                 logger.warning(f"Agent: {error_msg}")
                 return FeedbackContainer.error(error_msg)
+            try:
+                payload = response.json()
+            except ValueError:
+                return FeedbackContainer.error("Agent cleanup response is not valid JSON")
+            if not isinstance(payload, dict) or payload.get("status") != "ok":
+                return FeedbackContainer.error(f"Agent cleanup failed or returned an unknown status: {response.text[:500]}")
         except requests.exceptions.RequestException as e:
             error_msg = f"kill error: {e}"
             logger.warning(f"Agent: {error_msg}")
@@ -114,6 +134,7 @@ class AgentApi:
         url = self.agent_url + "/api/execute/exec"
         self.execution_started = None
         self.detection_stage = None
+        self.attempt_rejected = False
         
         xor_key = random.randint(64, 255)
         encrypted_data = bytes([b ^ xor_key for b in file_data])
@@ -133,15 +154,19 @@ class AgentApi:
         }
         # multipart form-data
         try:
-            response = requests.post(url, files=files, data=data)
+            response = requests.post(url, files=files, data=data, timeout=EXECUTION_TIMEOUT)
             
             # its json response for both 200 and 500
-            j = response.json()
+            try:
+                j = response.json()
+            except ValueError:
+                return FeedbackContainer.error(f"Agent execution returned invalid JSON (HTTP {response.status_code}): {response.text[:500]}")
             if not isinstance(j, dict):
                 return FeedbackContainer.error("Agent execution response is not an object")
             started = j.get("executionStarted")
             self.execution_started = started if isinstance(started, bool) else None
             self.detection_stage = j.get("detectionStage")
+            self.attempt_rejected = j.get("attemptAccepted") is False
             # j.Status: string ("ok", "virus", "error")
             # j.Pid: int (0 means weirdness)
             # j.Message: optional message
@@ -156,6 +181,8 @@ class AgentApi:
             message = j.get("message", "")
 
             if status == "ok":
+                if isinstance(pid, bool) or not isinstance(pid, int) or pid < -1:
+                    return FeedbackContainer.error("Agent success response has an invalid PID")
                 if pid != 0:
                     # All good. It is executed and tracked
                     logger.info(f"Agent: File {filename} executed successfully with PID {pid}")
@@ -190,27 +217,13 @@ class AgentApi:
         
     
     def GetLockStatus(self) -> bool:
-        url = self.agent_url + "/api/lock/status"
-        try:
-            response = requests.get(url)
-            if response.status_code == 200:
-                data = response.json()
-                if data.get("in_use") == "true":
-                    return True
-                else:
-                    return False
-            else:
-                logger.warning(f"Agent: CheckLock error: {response.status_code} {response.text}")
-                return False
-        except requests.exceptions.RequestException as e:
-            logger.warning(f"Agent: CheckLock error: {e}")
-            return False
+        return self.IsInUse()
         
 
     def GetAgentLogs(self) -> Optional[str]:
         url = self.agent_url + "/api/logs/agent"
         try:
-            response = requests.get(url)
+            response = requests.get(url, timeout=HTTP_TIMEOUT)
             if response.status_code == 200:
                 data = response.text
                 return data
@@ -225,7 +238,7 @@ class AgentApi:
     def ClearAgentLogs(self) -> bool:
         url = self.agent_url + "/api/logs/agent"
         try:
-            response = requests.delete(url)
+            response = requests.delete(url, timeout=HTTP_TIMEOUT)
             if response.status_code == 200:
                 return True
             else:
@@ -239,7 +252,7 @@ class AgentApi:
     def GetEdrAlertsResponse(self, finalize: bool = False) -> Optional[EdrAlertsResponse]:
         url = self.agent_url + ("/api/logs/edr/stop" if finalize else "/api/logs/edr")
         try:
-            response = requests.post(url, timeout=30) if finalize else requests.get(url, timeout=30)
+            response = requests.post(url, timeout=HTTP_TIMEOUT) if finalize else requests.get(url, timeout=HTTP_TIMEOUT)
             if response.status_code != 200:
                 logger.warning(f"Agent HTTP response error: {response.status_code} {response.text}")
                 return None
@@ -294,7 +307,7 @@ class AgentApi:
     def GetProcessOutput(self) -> Optional[str]:
         url = self.agent_url + "/api/logs/execution"
         try:
-            response = requests.get(url)
+            response = requests.get(url, timeout=HTTP_TIMEOUT)
             if response.status_code == 200:
                 data = response.text
                 return data

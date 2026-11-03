@@ -94,6 +94,7 @@ def get_status_color(status):
         'instantiating': 'bg-blue-100 text-blue-800',
         'finished': 'bg-blue-100 text-blue-800',
         'processing': 'bg-blue-300 text-blue-800',
+        'cleanup_required': 'bg-red-100 text-red-800',
         'polling': 'bg-yellow-100 text-yellow-800',
     }
     return status_colors.get(status.lower(), 'bg-gray-100 text-gray-800')

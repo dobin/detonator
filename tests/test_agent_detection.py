@@ -2,6 +2,7 @@
 import importlib.util
 import sys
 import unittest
+import requests
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -10,6 +11,8 @@ from sqlalchemy import Column, DateTime, Integer, String, create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 from detonatorapi.agent.agent_api import AgentApi, ExecutionFeedback
+from detonatorapi.agent.rededr_agent import RedEdrAgentApi
+from detonatorapi.agent.feedbackcontainer import FeedbackContainer
 
 
 def apply_test_verdict(db, submission, verdict, expected_created_at=None):
@@ -224,6 +227,212 @@ class TestDetectionVerdicts(unittest.TestCase):
         cloud.InitializeClient.return_value = True
         self.assertEqual(self.run_worker(cloud=cloud).edr_verdict, "pending")
 
+    def failure_worker(self, *, feedback=ExecutionFeedback.ERROR, submit_error=None,
+                       lock_failure=False, cleanup_error=False, final_error=False,
+                       trace_error=False, output_error=False, missing=False, rejected=False):
+        submission = SimpleNamespace(id=1, alerts=[], edr_verdict="", runtime=0, status="processing",
+            agent_phase="", created_at=datetime.utcnow(), profile=SimpleNamespace(data={}, vm_ip="127.0.0.1"),
+            file=SimpleNamespace(filename="test.bin"))
+        db, api, rededr = Mock(), Mock(execution_started=False), Mock()
+        api.attempt_rejected = rejected
+        db.get.return_value = None if missing else submission
+        api.AcquireLock.return_value = FeedbackContainer.error("already owned") if lock_failure else FeedbackContainer.ok()
+        api.KillProcess.return_value = FeedbackContainer.ok()
+        api.ReleaseLock.return_value = FeedbackContainer.ok()
+        api.GetEdrAlertsResponse.return_value = SimpleNamespace(success=True, alerts=[], detected=False, monitoringEnabled=True)
+        if cleanup_error:
+            api.KillProcess.side_effect = requests.Timeout("cleanup timed out")
+        if output_error:
+            api.GetProcessOutput.side_effect = RuntimeError("output unavailable")
+        rededr.StartTrace.return_value = FeedbackContainer.ok()
+        rededr.StopTrace.return_value = True
+        if trace_error:
+            rededr.StopTrace.side_effect = RuntimeError("reset failed")
+        def submit(*args):
+            if submit_error:
+                raise RuntimeError("upload accepted but response processing failed")
+            return feedback
+        def absorb(*args, **kwargs):
+            if final_error and kwargs.get("finalize"):
+                raise RuntimeError("database ingestion failed")
+            return True
+        with patch.object(self.connector, "get_db_direct", return_value=db), \
+             patch.object(self.connector, "create_agent_apis", return_value=(api, rededr)), \
+             patch.object(self.connector, "submit_file_to_agent", side_effect=submit), \
+             patch.object(self.connector, "absorb_agent_edr_data", side_effect=absorb) as collect, \
+             patch.object(self.connector, "get_relevant_edr_cloud_plugin", return_value=None), \
+             patch.object(self.connector.time, "sleep"):
+            self.connector._process_submission(1, 0)
+        db.close.assert_called_once()
+        return submission, api, rededr, collect
+
+    def test_blocked_and_failed_attempts_always_get_cleanup(self):
+        for feedback in (ExecutionFeedback.ERROR, ExecutionFeedback.FILE_DETECTED, ExecutionFeedback.LAUNCH_BLOCKED):
+            with self.subTest(feedback=feedback):
+                row, api, rededr, collect = self.failure_worker(feedback=feedback)
+                api.KillProcess.assert_called_once_with(stop_collection=False)
+                api.ReleaseLock.assert_called_once()
+                rededr.StopTrace.assert_called_once()
+                self.assertTrue(any(call.kwargs.get("finalize") for call in collect.call_args_list))
+                self.assertEqual(row.status, "processed")  # Managed teardown remains reachable.
+                if feedback == ExecutionFeedback.ERROR:
+                    self.assertEqual(row.agent_phase, "error")
+
+    def test_unhandled_upload_error_recovers_remote_resources_and_marks_error(self):
+        row, api, rededr, _ = self.failure_worker(submit_error=True)
+        api.KillProcess.assert_called_once_with(stop_collection=False)
+        api.ReleaseLock.assert_called_once()
+        rededr.StopTrace.assert_called_once()
+        self.assertEqual(row.status, "processed")
+        self.assertEqual(row.agent_phase, "error")
+        self.assertIsNotNone(row.completed_at)
+
+    def test_cleanup_and_finalization_failure_cannot_skip_unlock(self):
+        row, api, rededr, _ = self.failure_worker(cleanup_error=True, final_error=True)
+        self.assertEqual(api.KillProcess.call_count, 3)  # bounded idempotent retries
+        api.GetEdrAlertsResponse.assert_called_once_with(finalize=True)
+        api.ReleaseLock.assert_called_once()
+        rededr.StopTrace.assert_called_once()
+        self.assertEqual(row.status, "cleanup_required")
+
+    def test_trace_and_output_failure_cannot_skip_agent_unlock(self):
+        row, api, _, _ = self.failure_worker(trace_error=True, output_error=True)
+        api.ReleaseLock.assert_called_once()
+        self.assertEqual(row.status, "processed")
+        self.assertEqual(row.agent_phase, "error")
+
+    def test_failed_lock_does_not_kill_or_unlock_someone_elses_run(self):
+        row, api, rededr, collect = self.failure_worker(lock_failure=True)
+        api.KillProcess.assert_not_called()
+        api.ReleaseLock.assert_not_called()
+        rededr.StopTrace.assert_not_called()
+        collect.assert_not_called()
+        self.assertEqual(row.status, "error")
+
+    def test_missing_submission_closes_database_without_remote_actions(self):
+        _, api, _, _ = self.failure_worker(missing=True)
+        api.AcquireLock.assert_not_called()
+        api.KillProcess.assert_not_called()
+
+    def test_rejected_attempt_does_not_import_previous_collection(self):
+        row, api, _, collect = self.failure_worker(rejected=True)
+        api.KillProcess.assert_not_called()
+        collect.assert_not_called()
+        api.ReleaseLock.assert_called_once()
+        self.assertEqual(row.status, "error")
+
+    def test_failed_cleanup_after_final_read_stays_reserved_without_post_freeze_retry(self):
+        row, api, _, _ = self.failure_worker(cleanup_error=True)
+        self.assertEqual(api.KillProcess.call_count, 2)
+        self.assertEqual(row.status, "cleanup_required")
+
+
+class TestAgentHttpFailures(unittest.TestCase):
+    def test_normal_unlock_preserves_owner_check(self):
+        api = AgentApi("127.0.0.1")
+        with patch("detonatorapi.agent.agent_api.requests.post", return_value=Mock(status_code=200)) as post:
+            self.assertTrue(api.ReleaseLock().success)
+        post.assert_called_once_with("http://127.0.0.1:8080/api/lock/release",
+                                     params={"owner_token": api._lock_owner}, timeout=(3.0, 30.0))
+
+    def test_force_unlock_omits_owner_token(self):
+        with patch("detonatorapi.agent.agent_api.requests.post", return_value=Mock(status_code=200)) as post:
+            self.assertTrue(AgentApi("127.0.0.1").ReleaseLock(force=True).success)
+        post.assert_called_once_with("http://127.0.0.1:8080/api/lock/release", params={}, timeout=(3.0, 30.0))
+
+    def test_force_unlock_reports_agent_errors(self):
+        for failure in (None, requests.Timeout("agent unavailable")):
+            with patch("detonatorapi.agent.agent_api.requests.post", side_effect=failure,
+                       return_value=Mock(status_code=500, text="unlock failed")):
+                self.assertFalse(AgentApi("127.0.0.1").ReleaseLock(force=True).success)
+
+    def test_lost_lock_acquire_response_reconciles_only_matching_owner(self):
+        for owned in (False, True):
+            api = AgentApi("127.0.0.1")
+            response = Mock(status_code=200)
+            response.json.return_value = {"in_use": True, "ownedByRequester": owned}
+            with patch("detonatorapi.agent.agent_api.requests.post", side_effect=requests.Timeout("response lost")) as post, \
+                 patch("detonatorapi.agent.agent_api.requests.get", return_value=response) as get:
+                result = api.AcquireLock()
+            self.assertEqual(result.success, owned)
+            self.assertEqual(post.call_count, 1)
+            self.assertEqual(post.call_args.kwargs["params"], get.call_args.kwargs["params"])
+
+    def test_execution_http_timeout_and_invalid_json_are_errors_without_retry(self):
+        for failure in (requests.Timeout("request timed out"), ValueError("not json")):
+            api = AgentApi("127.0.0.1")
+            response = Mock(status_code=502, text="upstream unavailable")
+            response.json.side_effect = failure
+            with patch("detonatorapi.agent.agent_api.requests.post", side_effect=failure if isinstance(failure, requests.Timeout) else None,
+                       return_value=response) as post:
+                result = api.ExecFile("test.bin", b"test", "C:\\drop", "", "exec")
+            self.assertFalse(result.success)
+            self.assertEqual(post.call_count, 1)
+            self.assertEqual(post.call_args.kwargs["timeout"], (3.0, 180.0))
+
+    def test_malformed_success_pid_is_rejected(self):
+        for pid in (None, True, "123", -12):
+            response = Mock(status_code=200)
+            response.json.return_value = {"status": "ok", "pid": pid}
+            with patch("detonatorapi.agent.agent_api.requests.post", return_value=response):
+                self.assertFalse(AgentApi("127.0.0.1").ExecFile("test", b"x", "C:\\drop", "", "exec").success)
+
+    def test_cleanup_requires_explicit_success_not_just_http_200(self):
+        for payload in ({"status": "error", "message": "still running"}, {"status": "unknown"}, [], None):
+            response = Mock(status_code=200, text="cleanup failure")
+            response.json.return_value = payload
+            with patch("detonatorapi.agent.agent_api.requests.post", return_value=response):
+                self.assertFalse(AgentApi("127.0.0.1").KillProcess().success)
+
+    def test_unknown_lock_state_fails_closed(self):
+        for payload in ({}, {"in_use": "false"}, []):
+            response = Mock(status_code=200)
+            response.json.return_value = payload
+            with patch("detonatorapi.agent.agent_api.requests.get", return_value=response):
+                self.assertTrue(AgentApi("127.0.0.1").IsInUse())
+
+    def test_all_agent_requests_have_finite_timeouts(self):
+        api = AgentApi("127.0.0.1")
+        response = Mock(status_code=200, text="logs")
+        response.json.return_value = {"in_use": False, "status": "ok", "pid": 123, "success": True, "detected": False, "alerts": []}
+        with patch("detonatorapi.agent.agent_api.requests.get", return_value=response) as get, \
+             patch("detonatorapi.agent.agent_api.requests.post", return_value=response) as post, \
+             patch("detonatorapi.agent.agent_api.requests.delete", return_value=response) as delete:
+            api.IsInUse()
+            api.GetLockStatus()
+            api.IsReachable()
+            api.AcquireLock()
+            api.ReleaseLock()
+            api.ClearAgentLogs()
+            api.GetAgentLogs()
+            api.GetProcessOutput()
+            api.GetEdrAlertsResponse()
+            api.GetEdrAlertsResponse(finalize=True)
+            api.KillProcess()
+            api.ExecFile("test", b"x", "C:\\drop", "", "exec")
+        for request in (get, post, delete):
+            for call in request.call_args_list:
+                timeout = call.kwargs.get("timeout")
+                self.assertIsNotNone(timeout)
+                values = timeout if isinstance(timeout, tuple) else (timeout,)
+                self.assertTrue(all(value > 0 for value in values))
+
+    def test_rededr_requests_are_bounded_and_missing_api_is_failure(self):
+        response = Mock(status_code=200, text="logs")
+        rededr = RedEdrAgentApi("127.0.0.1", 8081)
+        with patch("detonatorapi.agent.rededr_agent.requests.post", return_value=response) as post, \
+             patch("detonatorapi.agent.rededr_agent.requests.get", return_value=response) as get:
+            rededr.StartTrace(["test"])
+            rededr.StopTrace()
+            rededr.GetEvents()
+            rededr.GetAgentLogs()
+            rededr.IsReachable()
+        for request in (post, get):
+            self.assertTrue(all(call.kwargs.get("timeout") is not None for call in request.call_args_list))
+        response.status_code = 404
+        with patch("detonatorapi.agent.rededr_agent.requests.post", return_value=response):
+            self.assertFalse(rededr.StartTrace(["test"]).success)
+
 
 class TestVerdictDatabaseConcurrency(unittest.TestCase):
     @classmethod
@@ -369,7 +578,7 @@ class TestEdrResponseHealth(unittest.TestCase):
         assert result is not None
         self.assertTrue(result.success)
         get.assert_not_called()
-        post.assert_called_once_with("http://127.0.0.1:8080/api/logs/edr/stop", timeout=30)
+        post.assert_called_once_with("http://127.0.0.1:8080/api/logs/edr/stop", timeout=(3.0, 30.0))
 
     def test_string_booleans_and_malformed_alerts_are_not_healthy(self):
         for payload in ({"success": "false", "detected": False, "alerts": []},
