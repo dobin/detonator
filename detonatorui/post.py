@@ -332,3 +332,20 @@ def delete_submission(submission_id):
     except requests.RequestException as e:
         logger.exception(f"Exception while deleting submission {submission_id}: {e}")
         return jsonify({"error": f"Could not delete submission: {str(e)}"}), 500
+
+
+@post_bp.route("/api/submissions/<int:submission_id>/resubmission", methods=["POST"])
+def resubmit_submission(submission_id):
+    """Proxy a resubmission request to FastAPI using the authenticated UI session."""
+    try:
+        response = requests.post(
+            f"{API_BASE_URL}/api/submissions/{submission_id}/resubmission",
+            headers=api_headers(),
+        )
+        result = handle_api_response(response, "submission resubmission")
+        if isinstance(result, tuple):
+            return result
+        return jsonify(result), response.status_code
+    except requests.RequestException as e:
+        logger.exception(f"Exception while resubmitting submission {submission_id}: {e}")
+        return jsonify({"error": f"Could not resubmit submission: {str(e)}"}), 500

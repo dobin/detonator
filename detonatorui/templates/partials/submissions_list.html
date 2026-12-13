@@ -179,8 +179,8 @@ if (typeof deleteSubmission === 'undefined') {
 // Define resubmissionSubmission function globally if not already defined
 if (typeof resubmissionSubmission === 'undefined') {
     window.resubmissionSubmission = function(submissionId) {
-        if (confirm('Are you sure you want to resubmission this submission? It will be reset to fresh status and requeued.')) {
-            fetch('{{ API_BASE_URL }}/api/submissions/' + submissionId + '/resubmission', {
+        if (confirm('Are you sure you want to resubmit this submission? It will be reset to fresh status and requeued.')) {
+            fetch('/api/submissions/' + submissionId + '/resubmission', {
                 method: 'POST'
             })
             .then(response => response.json())
@@ -202,7 +202,7 @@ if (typeof resubmissionSubmission === 'undefined') {
             })
             .catch(error => {
                 console.error('Error:', error);
-                alert('Failed to resubmission');
+                alert('Failed to resubmit');
             });
         }
     };
