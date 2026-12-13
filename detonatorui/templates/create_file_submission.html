@@ -44,7 +44,7 @@
     <div class="bg-light p-4 rounded-lg">
         <form 
             id="create-submission-form"
-            hx-post="{{ API_BASE_URL }}/api/files/{{ file.id }}/createsubmission" 
+            hx-post="/api/files/{{ file.id }}/createsubmission" 
             hx-target="#create-submission-result"
             hx-indicator="#submission-loading"
             class="space-y-6"

@@ -1,4 +1,4 @@
-from flask import Blueprint, request, jsonify, session, redirect, url_for
+from flask import Blueprint, request, jsonify, session, redirect, url_for, Response
 import requests
 import logging
 import json
@@ -260,6 +260,48 @@ def update_file(file_id):
     except requests.RequestException as e:
         logger.exception(f"Exception while updating file {file_id}: {e}")
         return jsonify({"error": f"Could not update file: {str(e)}"}), 500
+
+
+@post_bp.route("/api/files/<int:file_id>/createsubmission", methods=["POST"])
+def create_submission_from_file(file_id):
+    """Proxy file-based submission creation through the authenticated UI session."""
+    try:
+        response = requests.post(
+            f"{API_BASE_URL}/api/files/{file_id}/createsubmission",
+            data=request.form.to_dict(),
+            headers=api_headers(),
+        )
+        return Response(
+            response.content,
+            status=response.status_code,
+            content_type=response.headers.get("Content-Type", "application/json"),
+        )
+    except requests.RequestException as e:
+        logger.exception(f"Exception while creating submission for file {file_id}: {e}")
+        return jsonify({"error": f"Could not create submission: {str(e)}"}), 502
+
+
+@post_bp.route("/api/files/<int:file_id>/download", methods=["POST"])
+def download_file(file_id):
+    """Proxy file downloads so browser requests use the authenticated UI session."""
+    try:
+        response = requests.post(
+            f"{API_BASE_URL}/api/files/{file_id}/download",
+            headers=api_headers(),
+        )
+        headers = {}
+        content_disposition = response.headers.get("Content-Disposition")
+        if content_disposition:
+            headers["Content-Disposition"] = content_disposition
+        return Response(
+            response.content,
+            status=response.status_code,
+            content_type=response.headers.get("Content-Type", "application/octet-stream"),
+            headers=headers,
+        )
+    except requests.RequestException as e:
+        logger.exception(f"Exception while downloading file {file_id}: {e}")
+        return jsonify({"error": f"Could not download file: {str(e)}"}), 502
 
 
 # --- Admin action proxies (called by templates via fetch) ---
