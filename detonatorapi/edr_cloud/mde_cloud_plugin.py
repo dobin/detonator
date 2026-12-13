@@ -70,7 +70,23 @@ class CloudMdePlugin(EdrCloud):
         # Fetch alerts from MDE, convert to our format, and store new alerts in DB
         mde_alerts = self.mdeClient.fetch_alerts(device_id, device_hostname, time_from, time_to)
         alerts: List[SubmissionAlert] = self.convert_mde_alerts(mde_alerts)
+        existing_ids = {alert.alert_id for alert in submission.alerts}
+        new_alerts = []
+        for alert in alerts:
+            if alert.alert_id in existing_ids:
+                continue
+            existing_ids.add(alert.alert_id)
+            new_alerts.append(alert)
+
         self.store_alerts(db, submission, alerts)
+        if new_alerts:
+            titles = ", ".join(alert.title or str(alert.alert_id) for alert in new_alerts)
+            new_alerts_msg = (
+                f"MDE poll for submission {submission.id}: gathered "
+                f"{len(new_alerts)} new alert(s): {titles}"
+            )
+            db_submission_add_log(db, submission, new_alerts_msg)
+            logger.info(new_alerts_msg)
 
         return True
 
