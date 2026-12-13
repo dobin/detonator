@@ -205,16 +205,15 @@ class ProxmoxManager:
         print("Status: " + self.StatusVm(proxmox_id))
 
 
-    def _waitForTask(self, rollback_task, max_tries=30):
+    def _waitForTask(self, task_id, max_tries=30) -> bool:
         if not self.proxmoxApi:
             raise Exception("Proxmox API not initialized")
-        
-        if not rollback_task:
-            return True
-        if 'taskid' not in rollback_task:
-            return True
-        
-        task_id = rollback_task['taskid']
+
+        # Proxmox returns the worker UPID as a string, not a task object.
+        if not isinstance(task_id, str) or not task_id.startswith("UPID:"):
+            logger.error("Proxmox did not return a worker UPID")
+            return False
+
         tries = 0
         while True:
             if tries == max_tries:
@@ -225,13 +224,13 @@ class ProxmoxManager:
                 task_status = self.proxmoxApi.nodes(self.proxmox_node_name).tasks(task_id).status.get()
                 
                 if task_status and task_status['status'] == 'stopped':
-                    if task_status['exitstatus'] == 'OK':
+                    if task_status.get('exitstatus') == 'OK':
                         return True
                     else:
                         logger.error(f"Task {task_id} failed with status: {task_status.get('exitstatus', 'unknown')}")
                         return False
             except Exception as e:
-                logger.error(f"Error checking task status: {e}")
+                logger.error(f"Error checking task {task_id} status: {e}")
                 return False
                 
             tries += 1

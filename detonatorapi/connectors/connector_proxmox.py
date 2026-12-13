@@ -3,6 +3,9 @@ import time
 import threading
 from typing import Dict, List, Optional
 
+from proxmoxer import ResourceException
+from requests import RequestException
+
 from detonatorapi.database import get_db_direct, Submission, Profile
 from detonatorapi.db_interface import db_submission_change_status_quick, db_submission_add_log, db_get_profile_by_id, db_submission_change_status
 from detonatorapi.agent.agent_api import AgentApi
@@ -162,25 +165,27 @@ class ConnectorProxmox(ConnectorBase):
             proxmox_id = db_profile.data['proxmox_id']
             proxmox_snapshot = db_profile.data['proxmox_snapshot']
 
-            if self.proxmox_manager.RevertVm(proxmox_id, proxmox_snapshot):
+            try:
+                if not self.proxmox_manager.RevertVm(proxmox_id, proxmox_snapshot):
+                    db_submission_add_log(thread_db, db_submission, "VM failed reverting")
+                    db_submission_change_status_quick(thread_db, db_submission, "error")
+                    return
                 db_submission_add_log(thread_db, db_submission, "VM successfully reverted")
-            else:
-                db_submission_change_status(submission_id, "error")
-                thread_db.close()
-                return
 
-            if self.proxmox_manager.StartVm(proxmox_id):
+                if not self.proxmox_manager.StartVm(proxmox_id):
+                    db_submission_add_log(thread_db, db_submission, "VM failed starting")
+                    db_submission_change_status_quick(thread_db, db_submission, "error")
+                    return
                 db_submission_add_log(thread_db, db_submission, "VM successfully started")
-            else:
-                db_submission_add_log(thread_db, db_submission, "VM failed starting")
 
-            # we give it some time to start up
-            # it may be important, when the user immediately tries to start a new submission
-            # with ETW/ETW-TI which needs some warmup
-            time.sleep(POST_VM_START_WAIT)
-
-            db_submission_change_status(submission_id, "removed")
-            thread_db.close()
+                # Give the agent time to warm up before the next submission.
+                time.sleep(POST_VM_START_WAIT)
+                db_submission_change_status_quick(thread_db, db_submission, "removed")
+            except (ResourceException, RequestException) as exc:
+                db_submission_add_log(thread_db, db_submission, f"Proxmox VM {proxmox_id} reset failed: {exc}")
+                db_submission_change_status_quick(thread_db, db_submission, "error")
+            finally:
+                thread_db.close()
 
         threading.Thread(target=remove_thread, args=(submission_id, )).start()
 
