@@ -243,9 +243,7 @@ The following scripts are to be executed on the Proxmox host.
 [proxmox_create_user_permission.sh](https://github.com/dobin/detonator/blob/main/scripts/proxmox/proxmox_create_user_permissions.sh) will create an API
 user/key to be used with Detonator so it can start/stop/revert VMs. Note the permissions are set per-VM. 
 
-[proxmox_update_snapshot.sh](https://github.com/dobin/detonator/blob/main/scripts/proxmox/proxmox_update_snapshot.sh) helps updating a VM by
-stopping & reverting it, running the update scripts (stored on the desktop), and then creating a new snapshot. 
-
+More useful things in [proxmox scripts](https://github.com/dobin/detonator/blob/main/scripts/proxmox/).
 
 ### Authentication
 
