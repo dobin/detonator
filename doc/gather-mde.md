@@ -16,6 +16,7 @@ myfirstvm:
       client_id: "11111111-2222-3333-4444-555555555555"
       hostname: "DESKTOP-12356"
       device_id: "4234k4j2k3j4k23j4k2j43"
+      polling_time_minutes: 15  # Optional; default is 5
 ```
 
 Store the corresponding Azure client secret in `MDE_AZURE_CLIENT_SECRET`. Detonator reads this from either the process environment or a `.env` file in the repository root. To configure the latter, copy `.env.sample` to `.env` and set:
@@ -24,7 +25,9 @@ Store the corresponding Azure client secret in `MDE_AZURE_CLIENT_SECRET`. Detona
 MDE_AZURE_CLIENT_SECRET=your-client-secret
 ```
 
-Values supplied through the process environment take precedence over `.env`. When configured, Detonator will poll MDE for alerts tied to the submission’s device ID during the configured detection window and automatically resolve them once the window expires. 
+Values supplied through the process environment take precedence over `.env`. Detonator matches new MDE alerts to the configured hostname and resolves collected alerts after polling finishes.
+
+Set `data.edr_mde.polling_time_minutes` to an integer from 0 to 5,256,000 to control how long MDE polling continues after agent cleanup (default: 5 minutes). For example, 15 allows more time for alerts to appear. For existing profiles, update the profile's data in the UI or API; changing `profiles_init.yaml` alone does not update profiles already in the database, because the migration skips existing profiles. The setting applies when a new submission starts.
 
 Make sure that all components (Detonator Linux, VM etc.) have the correct time configured.
 
@@ -44,8 +47,8 @@ You can test it using `tools/mde_log_test.py` (make sure there are some alerts f
 
 ## Detection window & polling lifecycle
 
-- The poll window always runs from *submission start → now*, deduping by `AlertId`, so late-arriving alerts are still collected.
-- Right after the window closes Detonator performs a one-time “evidence hydration” query to capture the full `AlertEvidence` payload for every alert that fired.
-- Once evidence is saved it automatically resolves the alerts/incidents using the `alerts_v2` endpoint. If your app registration lacks `SecurityAlert.ReadWrite.All` or `SecurityIncident.ReadWrite.All`, the auto-close step logs a warning but the submission still finishes.
+- The alert activity window runs from submission creation to agent cleanup. During execution its end advances with the current time; after cleanup it stays fixed. Matching uses the alert's `firstActivityDateTime`.
+- Polling continues for the configured post-cleanup duration, with a final poll at or after the deadline. This allows late-generated alerts with activity inside the window to be collected; it does not extend the activity window. The log shows the remaining time after cleanup, or `pending completion` before cleanup. Logged times are UTC.
+- Once polling ends, Detonator attempts to resolve the collected alerts and their incidents.
 
 In the UI you’ll see the submission’s badge flip to `polling` while the detection window is active. The submissions list now shows a compact Defender summary (alert count + most recent alert metadata) so you can triage at a glance; click “View Details” to see the full evidence block per alert.

@@ -18,6 +18,12 @@ POLLING_TIME_MINUTES = 5  # post end monitoring duration in minutes
 class EdrCloud:
     def __init__(self):
         self.submission_id: int = 0
+        self.polling_time = timedelta(minutes=POLLING_TIME_MINUTES)
+
+    def polling_deadline(self, submission: Submission) -> Optional[datetime]:
+        if submission.completed_at is None:
+            return None
+        return submission.completed_at + self.polling_time
 
 
     @staticmethod
@@ -71,8 +77,8 @@ class EdrCloud:
                     break  # Abnormal teardown: there is no complete local window.
                 # Run one last poll at/after the deadline instead of stopping
                 # before it. completed_at is set only after local finalization.
-                final_poll = bool(submission.completed_at and
-                    submission.completed_at + timedelta(minutes=POLLING_TIME_MINUTES) <= datetime.utcnow())
+                deadline = self.polling_deadline(submission)
+                final_poll = deadline is not None and deadline <= datetime.utcnow()
                 try:
                     healthy = self.poll(db, submission) is True and healthy
                     db.commit()

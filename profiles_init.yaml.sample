@@ -10,11 +10,13 @@ test_mde:
   comment: Defender For Endpoint (Cloud Console)
   port: 8080
   vm_ip: 192.168.1.1
-  edr_mde:
-    tenant_id: "00000000-0000-0000-0000-000000000000"
-    client_id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
-    hostname: "DESKTOP-12356"
-    device_id: "4234k4j2k3j4k23j4k2j43"
+  data:
+    edr_mde:
+      tenant_id: "00000000-0000-0000-0000-000000000000"
+      client_id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+      hostname: "DESKTOP-12356"
+      device_id: "4234k4j2k3j4k23j4k2j43"
+      polling_time_minutes: 15  # Default: 5 minutes after agent cleanup
 
 test_elastic:
   connector: Live

@@ -1,4 +1,5 @@
 import logging
+import math
 import threading
 import pprint
 import time
@@ -14,10 +15,6 @@ from .edr_cloud import EdrCloud
 
 
 logger = logging.getLogger(__name__)
-
-POLLING_TIME_MINUTES = 5  # post end monitoring duration
-POLL_INTERVAL_SECONDS = 30  # polling interval
-
 
 class CloudMdePlugin(EdrCloud):
 
@@ -39,6 +36,12 @@ class CloudMdePlugin(EdrCloud):
         for key in required_keys:
             if key not in mydata:
                 raise RuntimeError(f"Profile data edr_mde missing key: {key}")
+
+        if "polling_time_minutes" in mydata:
+            polling_minutes = mydata["polling_time_minutes"]
+            if isinstance(polling_minutes, bool) or not isinstance(polling_minutes, int) or not 0 <= polling_minutes <= 5256000:
+                raise ValueError("edr_mde.polling_time_minutes must be an integer between 0 and 5256000")
+            self.polling_time = timedelta(minutes=polling_minutes)
             
         self.mdeClient = MdeCloudClient(
             tenant_id=mydata.get("tenant_id", ""),
@@ -59,13 +62,16 @@ class CloudMdePlugin(EdrCloud):
             raise RuntimeError("MDE Client not initialized")
 
         # Determine polling window
+        now = datetime.utcnow()
         time_from = submission.created_at
-        time_to = submission.completed_at or datetime.utcnow()
+        time_to = submission.completed_at or now
         
         # Log
-        poll_msg = f"MDE poll for submission {submission.id}: from {time_from.isoformat()} to {time_to.isoformat()} "
+        deadline = self.polling_deadline(submission)
+        remaining = "pending completion" if deadline is None else f"{max(0, math.ceil((deadline - now).total_seconds()))}s"
+        end = time_to.time().isoformat(timespec="microseconds") if time_from.date() == time_to.date() else time_to.isoformat(timespec="microseconds")
+        poll_msg = f"MDE poll {submission.id}: {time_from.isoformat(timespec='microseconds')}-{end} UTC, remaining: {remaining}"
         db_submission_add_log(db, submission, poll_msg)
-        logger.info(poll_msg)
 
         # Fetch alerts from MDE, convert to our format, and store new alerts in DB
         mde_alerts = self.mdeClient.fetch_alerts(device_id, device_hostname, time_from, time_to)
