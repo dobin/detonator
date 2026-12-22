@@ -376,6 +376,29 @@ def delete_submission(submission_id):
         return jsonify({"error": f"Could not delete submission: {str(e)}"}), 500
 
 
+@post_bp.route("/api/submissions/<int:submission_id>/repoll-mde", methods=["POST"])
+def repoll_mde(submission_id):
+    """Proxy an authenticated, single MDE poll."""
+    try:
+        response = requests.post(
+            f"{API_BASE_URL}/api/submissions/{submission_id}/repoll-mde",
+            headers=api_headers(),
+            timeout=(5, 120),
+        )
+        if response.status_code != 200:
+            try:
+                message = response.json().get("detail", "MDE poll failed.")
+            except ValueError:
+                message = "MDE poll failed."
+            return jsonify({"error": message}), response.status_code
+        return jsonify(response.json())
+    except requests.Timeout:
+        return jsonify({"error": "MDE poll timed out; it may still complete. Refresh before retrying."}), 504
+    except requests.RequestException:
+        logger.exception("Exception while polling MDE for submission %s", submission_id)
+        return jsonify({"error": "Could not poll MDE; check server logs."}), 502
+
+
 @post_bp.route("/api/submissions/<int:submission_id>/resubmission", methods=["POST"])
 def resubmit_submission(submission_id):
     """Proxy a resubmission request to FastAPI using the authenticated UI session."""

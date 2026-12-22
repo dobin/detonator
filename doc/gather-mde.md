@@ -51,4 +51,6 @@ You can test it using `tools/mde_log_test.py` (make sure there are some alerts f
 - Polling continues for the configured post-cleanup duration, with a final poll at or after the deadline. This allows late-generated alerts with activity inside the window to be collected; it does not extend the activity window. The log shows the remaining time after cleanup, or `pending completion` before cleanup. Logged times are UTC.
 - Once polling ends, Detonator attempts to resolve the collected alerts and their incidents.
 
+Administrators can use **Re-poll MDE** on a completed submission after cloud polling finishes. It performs one query using the profile's current MDE configuration and the original activity window, adds any new matching alerts, and updates the verdict if alerts are found. It does not rerun the submission, restart the polling timer, or resolve alerts or incidents. Like automatic polling, it only matches alerts currently marked `new` in MDE.
+
 In the UI you’ll see the submission’s badge flip to `polling` while the detection window is active. The submissions list now shows a compact Defender summary (alert count + most recent alert metadata) so you can triage at a glance; click “View Details” to see the full evidence block per alert.

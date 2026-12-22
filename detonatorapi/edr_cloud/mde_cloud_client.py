@@ -212,7 +212,8 @@ class MdeCloudClient:
         all_alerts = []
         # Handle pagination smoothly via @odata.nextLink
         while url:
-            response = requests.get(url, headers=headers, params=params if url.endswith("alerts_v2") else None)
+            response = requests.get(url, headers=headers, params=params if url.endswith("alerts_v2") else None,
+                                    timeout=(5, 30))
             if response.status_code >= 400:
                 error_detail = response.text
                 try:

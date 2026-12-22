@@ -7,6 +7,9 @@
     <div class="flex justify-between items-center mb-6">
         <h2 class="text-2xl font-bold">Submission Details - #{{ submission.id if submission else 'Not Found' }}</h2>
         <div class="space-x-2">
+            {% if submission and IS_AUTHENTICATED %}
+            <button id="repoll-mde-button" onclick="repollMde()" class="btn-primary">Re-poll MDE</button>
+            {% endif %}
             <button 
                 onclick="refreshSubmission()"
                 class="btn-primary"
@@ -16,12 +19,35 @@
         </div>
     </div>
 
+    {% if submission and IS_AUTHENTICATED %}
+    <p id="repoll-mde-result" class="mb-4" role="status" aria-live="polite"></p>
+    {% endif %}
+
     <div id="submission-details-container">
         {% include "partials/submission_details.html" %}
     </div>
 </div>
 
 <script>
+{% if submission and IS_AUTHENTICATED %}
+async function repollMde() {
+    const button = document.getElementById('repoll-mde-button');
+    const result = document.getElementById('repoll-mde-result');
+    button.disabled = true;
+    result.textContent = 'Polling MDE…';
+    try {
+        const response = await fetch('/api/submissions/{{ submission.id }}/repoll-mde', {method: 'POST'});
+        const data = await response.json();
+        result.textContent = response.ok ? data.message : (data.error || 'MDE poll failed.');
+        if (response.ok) refreshSubmission();
+    } catch (error) {
+        result.textContent = 'MDE poll failed. Please try again.';
+    } finally {
+        button.disabled = false;
+    }
+}
+{% endif %}
+
 function refreshSubmission() {
     {% if submission %}
     const submissionId = {{ submission.id }};

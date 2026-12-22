@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from sqlalchemy import or_
 from typing import List, Optional
 from datetime import datetime
+from copy import deepcopy
 import logging
 
 from detonatorapi.db_interface import db_submission_change_status_quick
@@ -12,6 +13,8 @@ from .connectors.azure_manager import get_azure_manager
 from .db_interface import db_create_submission, db_get_profile_by_name, db_submission_add_log
 from .utils import sanitize_runtime_seconds
 from .token_auth import require_auth, get_user_from_request
+from .edr_cloud.mde_cloud_plugin import CloudMdePlugin
+from .edr_verdict import set_edr_verdict
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -187,6 +190,72 @@ async def shutdown_vm_for_submission(
     
     db_submission_change_status_quick(db, db_submission, "stop")
     return {"message": "VM shutdown initiated"}
+
+
+@router.post("/submissions/{submission_id}/repoll-mde")
+def repoll_mde(
+    submission_id: int,
+    db: Session = Depends(get_db),
+    _: None = Depends(require_auth),
+):
+    """Fetch MDE alerts once for a completed submission without resolving them."""
+    submission = db.query(Submission).options(joinedload(Submission.profile)).filter(Submission.id == submission_id).first()
+    if submission is None:
+        raise HTTPException(status_code=404, detail="Submission not found")
+    if submission.completed_at is None or submission.absorber_status == "running":
+        raise HTTPException(status_code=409, detail="Wait for submission processing and cloud polling to finish")
+    profile_data = deepcopy(submission.profile.data) if submission.profile else {}
+    if not profile_data or not profile_data.get("edr_mde"):
+        raise HTTPException(status_code=400, detail="Submission profile has no MDE configuration")
+
+    created_at, completed_at, profile_id = submission.created_at, submission.completed_at, submission.profile_id
+    # Do not hold a database transaction open during the external request.
+    db.rollback()
+    plugin = CloudMdePlugin()
+    try:
+        if not plugin.InitializeClient(profile_data) or not plugin.mdeClient:
+            raise RuntimeError("MDE client initialization failed")
+        mde_config = profile_data["edr_mde"]
+        fetched = plugin.mdeClient.fetch_alerts(
+            mde_config.get("device_id"), mde_config.get("hostname"), created_at, completed_at
+        )
+        alerts = plugin.convert_mde_alerts(fetched)
+    except Exception:
+        logger.exception("Manual MDE poll failed for submission %s", submission_id)
+        raise HTTPException(status_code=502, detail="MDE poll failed; check server logs")
+
+    # Acquire a write lock and reject a changed attempt before storing results.
+    locked = db.query(Submission).filter(
+        Submission.id == submission_id, Submission.created_at == created_at,
+        Submission.completed_at == completed_at, Submission.profile_id == profile_id,
+        Submission.absorber_status != "running",
+    ).update({Submission.updated_at: Submission.updated_at}, synchronize_session=False)
+    if not locked:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Submission changed while polling; results discarded")
+    db.expire_all()
+    submission = db.query(Submission).options(joinedload(Submission.profile)).filter(Submission.id == submission_id).first()
+    if not submission or not submission.profile or submission.profile.data != profile_data:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Submission profile changed while polling; results discarded")
+
+    existing_ids = {alert.alert_id for alert in submission.alerts}
+    added = 0
+    for alert in alerts:
+        if alert.alert_id in existing_ids:
+            continue
+        existing_ids.add(alert.alert_id)
+        alert.submission_id = submission_id
+        db.add(alert)
+        added += 1
+    if alerts:
+        set_edr_verdict(db, submission, "detected", expected_created_at=created_at)
+    submission.server_logs = (submission.server_logs or "") + (
+        f"[{datetime.utcnow().isoformat()}] Manual MDE poll: {len(alerts)} matching alert(s), {added} new\n"
+    )
+    db.commit()
+    return {"message": f"MDE poll complete: {len(alerts)} matching alert(s), {added} new.",
+            "matched": len(alerts), "added": added}
 
 
 @router.post("/submissions/{submission_id}/resubmission")
