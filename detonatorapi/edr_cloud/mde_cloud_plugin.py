@@ -16,6 +16,42 @@ from .edr_cloud import EdrCloud
 
 logger = logging.getLogger(__name__)
 
+
+def format_mde_observation(alert: SubmissionAlert, observed_at: datetime, method: str, submission_id: int) -> str:
+    """Describe when this submission first retrieved a new alert from Graph."""
+    try:
+        raw = json.loads(alert.raw)
+        if not isinstance(raw, dict):
+            raw = {}
+    except (TypeError, ValueError):
+        raw = {}
+
+    def parse_timestamp(value):
+        if not isinstance(value, str):
+            return None
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            return parsed.astimezone(timezone.utc) if parsed.utcoffset() is not None else None
+        except (ValueError, OverflowError):
+            return None
+
+    def elapsed(start, end):
+        return f"{(end - start).total_seconds():.3f}s" if start is not None and end is not None else "unavailable"
+
+    first_raw = raw.get("firstActivityDateTime")
+    created_raw = raw.get("createdDateTime")
+    first = parse_timestamp(first_raw)
+    created = parse_timestamp(created_raw)
+    return (
+        f"MDE alert first observed ({method}): submission_id={submission_id}, alert_id={alert.alert_id}, "
+        f"firstActivityDateTime={first_raw or 'unavailable'}, createdDateTime={created_raw or 'unavailable'}, "
+        f"observed_at={observed_at.isoformat()}, "
+        f"activity_to_creation={elapsed(first, created)}, "
+        f"creation_to_observation={elapsed(created, observed_at)}, "
+        f"activity_to_observation={elapsed(first, observed_at)}"
+    )
+
+
 class CloudMdePlugin(EdrCloud):
 
     def __init__(self):
@@ -75,6 +111,7 @@ class CloudMdePlugin(EdrCloud):
 
         # Fetch alerts from MDE, convert to our format, and store new alerts in DB
         mde_alerts = self.mdeClient.fetch_alerts(device_id, device_hostname, time_from, time_to)
+        observed_at = datetime.now(timezone.utc)
         alerts: List[SubmissionAlert] = self.convert_mde_alerts(mde_alerts)
         existing_ids = {alert.alert_id for alert in submission.alerts}
         new_alerts = []
@@ -86,6 +123,8 @@ class CloudMdePlugin(EdrCloud):
 
         self.store_alerts(db, submission, alerts)
         if new_alerts:
+            for alert in new_alerts:
+                db_submission_add_log(db, submission, format_mde_observation(alert, observed_at, "automatic poll", submission.id))
             titles = ", ".join(alert.title or str(alert.alert_id) for alert in new_alerts)
             new_alerts_msg = (
                 f"MDE poll for submission {submission.id}: gathered "

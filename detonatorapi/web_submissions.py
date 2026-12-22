@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Form
 from sqlalchemy.orm import Session, joinedload, selectinload
 from sqlalchemy import or_
 from typing import List, Optional
-from datetime import datetime
+from datetime import datetime, timezone
 from copy import deepcopy
 import logging
 
@@ -13,7 +13,7 @@ from .connectors.azure_manager import get_azure_manager
 from .db_interface import db_create_submission, db_get_profile_by_name, db_submission_add_log
 from .utils import sanitize_runtime_seconds
 from .token_auth import require_auth, get_user_from_request
-from .edr_cloud.mde_cloud_plugin import CloudMdePlugin
+from .edr_cloud.mde_cloud_plugin import CloudMdePlugin, format_mde_observation
 from .edr_verdict import set_edr_verdict
 
 router = APIRouter()
@@ -219,6 +219,7 @@ def repoll_mde(
         fetched = plugin.mdeClient.fetch_alerts(
             mde_config.get("device_id"), mde_config.get("hostname"), created_at, completed_at
         )
+        observed_at = datetime.now(timezone.utc)
         alerts = plugin.convert_mde_alerts(fetched)
     except Exception:
         logger.exception("Manual MDE poll failed for submission %s", submission_id)
@@ -241,6 +242,7 @@ def repoll_mde(
 
     existing_ids = {alert.alert_id for alert in submission.alerts}
     added = 0
+    observation_messages = []
     for alert in alerts:
         if alert.alert_id in existing_ids:
             continue
@@ -248,12 +250,17 @@ def repoll_mde(
         alert.submission_id = submission_id
         db.add(alert)
         added += 1
+        observation_messages.append(format_mde_observation(alert, observed_at, "manual poll", submission_id))
     if alerts:
         set_edr_verdict(db, submission, "detected", expected_created_at=created_at)
     submission.server_logs = (submission.server_logs or "") + (
         f"[{datetime.utcnow().isoformat()}] Manual MDE poll: {len(alerts)} matching alert(s), {added} new\n"
     )
+    for message in observation_messages:
+        submission.server_logs += f"[{datetime.utcnow().isoformat()}] {message}\n"
     db.commit()
+    for message in observation_messages:
+        logger.info(message)
     return {"message": f"MDE poll complete: {len(alerts)} matching alert(s), {added} new.",
             "matched": len(alerts), "added": added}
 

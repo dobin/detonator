@@ -2,7 +2,7 @@
 import importlib.util
 import sys
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock, patch
@@ -74,6 +74,45 @@ class TestMdePolling(unittest.TestCase):
             plugin.poll(Mock(), submission)
             self.assertIn("-2026-12-19T12:23:05.678836 UTC, remaining: pending completion", log.call_args.args[2])
             plugin.mdeClient.fetch_alerts.assert_called_with(None, "host", created, clock.utcnow.return_value)
+
+    def test_new_alert_observation_is_logged_once_after_fetch(self):
+        plugin = self.configured_plugin()
+        created = datetime(2026, 12, 18, 12, 23, 5)
+        observed = datetime(2026, 12, 18, 12, 34, 0, tzinfo=timezone.utc)
+        alert = SimpleNamespace(alert_id="alert-1", title="test", raw=(
+            '{"firstActivityDateTime":"2026-12-18T13:23:24+01:00",'
+            '"createdDateTime":"2026-12-18T12:33:51Z"}'))
+        submission = SimpleNamespace(id=293, created_at=created, completed_at=created + timedelta(seconds=28),
+                                    profile=SimpleNamespace(data={"edr_mde": {"hostname": "host"}}), alerts=[])
+        plugin.convert_mde_alerts = Mock(return_value=[alert, alert])
+        plugin.store_alerts = Mock()
+        events = []
+        plugin.mdeClient.fetch_alerts.side_effect = lambda *args: events.append("fetch") or []
+        with patch.object(self.mde, "datetime", wraps=datetime) as clock, \
+             patch.object(self.mde, "db_submission_add_log") as log:
+            clock.utcnow.return_value = created
+            clock.now.side_effect = lambda *args: events.append("observed") or observed
+            plugin.poll(Mock(), submission)
+            submission.alerts = [alert]
+            plugin.poll(Mock(), submission)
+        self.assertEqual(events, ["fetch", "observed", "fetch", "observed"])
+        messages = [call.args[2] for call in log.call_args_list if "first observed" in call.args[2]]
+        self.assertEqual(len(messages), 1)
+        for value in ("alert_id=alert-1", "observed_at=2026-12-18T12:34:00+00:00",
+                      "activity_to_creation=627.000s", "creation_to_observation=9.000s",
+                      "activity_to_observation=636.000s"):
+            self.assertIn(value, messages[0])
+
+    def test_observation_tolerates_invalid_timestamps_and_clock_skew(self):
+        observed = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+        alert = SimpleNamespace(alert_id="alert-2", raw=(
+            '{"firstActivityDateTime":"invalid","createdDateTime":"2026-12-18T12:01:00Z"}'))
+        message = self.mde.format_mde_observation(alert, observed, "manual poll", 293)
+        self.assertIn("activity_to_creation=unavailable", message)
+        self.assertIn("creation_to_observation=-60.000s", message)
+        self.assertIn("activity_to_observation=unavailable", message)
+        alert.raw = "not json"
+        self.assertIn("createdDateTime=unavailable", self.mde.format_mde_observation(alert, observed, "manual poll", 293))
 
     def test_monitor_honors_configured_deadline_and_final_poll(self):
         start = datetime(2026, 12, 18, 12, 23, 8)

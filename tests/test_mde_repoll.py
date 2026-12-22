@@ -63,7 +63,7 @@ class TestMdeRepoll(unittest.TestCase):
         plugin.InitializeClient.return_value = True
         plugin.mdeClient.fetch_alerts.return_value = [{"id": "alert-1"}]
         plugin.convert_mde_alerts.side_effect = lambda _: [self.database.SubmissionAlert(
-            source="MDE Cloud Plugin", raw="{}", alert_id="alert-1", title="alert", severity="low",
+            source="MDE Cloud Plugin", raw='{"firstActivityDateTime":"2026-12-18T12:23:24Z", "createdDateTime":"2026-12-18T12:33:51Z"}', alert_id="alert-1", title="alert", severity="low",
             category="Malware", detection_source="antivirus", detected_at=self.created, additional_data={})]
         return plugin
 
@@ -91,6 +91,10 @@ class TestMdeRepoll(unittest.TestCase):
             self.assertEqual(row.edr_verdict, "detected")
             self.assertEqual(len(row.alerts), 1)
             self.assertIn("Manual MDE poll", row.server_logs)
+            self.assertEqual(row.server_logs.count("MDE alert first observed (manual poll)"), 1)
+            self.assertIn("alert_id=alert-1", row.server_logs)
+            self.assertIn("activity_to_creation=627.000s", row.server_logs)
+            self.assertIn("activity_to_observation=", row.server_logs)
 
     def test_active_or_unconfigured_submission_is_rejected(self):
         for changes, status in (({"completed_at": None}, 409), ({"absorber_status": "running"}, 409),
@@ -136,6 +140,7 @@ class TestMdeRepoll(unittest.TestCase):
             row = db.get(self.database.Submission, 293)
             self.assertEqual(row.edr_verdict, "pending")
             self.assertEqual(row.alerts, [])
+            self.assertNotIn("first observed", row.server_logs)
 
     def test_profile_change_during_fetch_discards_results(self):
         plugin = self.plugin()
