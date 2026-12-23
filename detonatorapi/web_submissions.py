@@ -12,7 +12,7 @@ from .schemas import SubmissionResponse, SubmissionUpdate, FileCreateSubmission
 from .connectors.azure_manager import get_azure_manager
 from .db_interface import db_create_submission, db_get_profile_by_name, db_submission_add_log
 from .utils import sanitize_runtime_seconds
-from .token_auth import require_auth, get_user_from_request
+from .token_auth import require_auth, get_user_from_request, check_profile_password
 from .edr_cloud.mde_cloud_plugin import CloudMdePlugin, format_mde_observation
 from .edr_verdict import set_edr_verdict
 from .censoring import submission_to_response
@@ -145,9 +145,7 @@ async def file_create_submission(
         raise HTTPException(status_code=400, detail="Profile is disabled")
     
     # Password check
-    if len(profile.password) > 0:
-        if not password or password != profile.password:
-            raise HTTPException(status_code=403, detail="Invalid password for profile")
+    check_profile_password(profile.name, profile.password, password, status_code=403)
 
     # Extract data with defaults
     comment = comment or ""

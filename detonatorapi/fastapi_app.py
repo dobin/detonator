@@ -8,7 +8,7 @@ from typing import List, Optional
 from .database import get_db, Profile
 from .schemas import  NewSubmissionResponse
 from .db_interface import db_create_file, db_create_submission, db_get_profile_by_name
-from .token_auth import require_auth, get_user_from_request
+from .token_auth import require_auth, get_user_from_request, check_profile_password
 from .vm_monitor import start_vm_monitoring, stop_vm_monitoring
 from .web_files import router as files_router
 from .web_submissions import router as submissions_router
@@ -129,9 +129,7 @@ async def create_submission(
         raise HTTPException(status_code=400, detail=f"Profile not found: {profile_name}")
     if not profile.enabled:
         raise HTTPException(status_code=400, detail=f"Profile is disabled: {profile_name}")
-    if len(profile.password) > 0:
-        if not password or password != profile.password:
-            raise HTTPException(status_code=400, detail="Invalid password for profile")
+    check_profile_password(profile.name, profile.password, password, status_code=400)
 
     # DB: Create File
     # Prepend 4 random chars to filename to avoid collisions

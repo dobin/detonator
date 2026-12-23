@@ -37,6 +37,13 @@ When authentication is enabled, unauthenticated users (guests) can still:
 
 All other write operations (creating/updating/deleting profiles, files, submissions) require authentication.
 
+### Brute Force Protection
+After 5 failed password attempts, there is a global cooldown of 60 seconds (HTTP 429),
+during which even the correct password is rejected. The admin password and each profile
+password are counted separately. The counters are kept in memory and reset on restart.
+
+As the cooldown is global, someone guessing passwords can also keep you locked out.
+
 ### Per-Profile Password
 In addition to the admin password, each profile can have its own password:
 - Configured in the database (`profile.password` field)

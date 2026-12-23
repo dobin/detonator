@@ -50,6 +50,8 @@ def handle_api_response(response, operation_name="operation"):
             "error": "Access forbidden. Check permissions or profile password.",
             "forbidden": True
         }, 403
+    elif response.status_code == 429:
+        return {"error": response.json().get("detail", "Too many failed attempts.")}, 429
     elif response.status_code == 413:
         return {
             "error": "File too large. Maximum allowed size is 128 MB."

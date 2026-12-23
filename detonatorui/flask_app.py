@@ -3,12 +3,12 @@ from functools import wraps
 import requests
 import os
 import logging
-import hmac
 from datetime import datetime
 from pathlib import Path
 import json
 
 from detonatorapi.settings import AUTH_PASSWORD
+from detonatorapi.rate_limit import TooManyAttempts, attempt, passwords_match
 from detonatorapi.edr_cloud.elastic_rule_resolver import ElasticRuleResolver
 from .post import post_bp
 from .get import get_bp
@@ -66,7 +66,13 @@ def login_post():
         session["authenticated"] = True
         return redirect(request.args.get("return_url", "/"))
 
-    if AUTH_PASSWORD and hmac.compare_digest(password, AUTH_PASSWORD):
+    try:
+        valid = bool(password) and attempt("admin", lambda: passwords_match(password, AUTH_PASSWORD))
+    except TooManyAttempts as exc:
+        flash(str(exc), "error")
+        return render_template("login.html"), 429, {"Retry-After": str(exc.retry_after)}
+
+    if valid:
         session["authenticated"] = True
         session.permanent = True
         return redirect(request.args.get("return_url") or "/")
