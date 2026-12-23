@@ -15,6 +15,7 @@ from .utils import sanitize_runtime_seconds
 from .token_auth import require_auth, get_user_from_request
 from .edr_cloud.mde_cloud_plugin import CloudMdePlugin, format_mde_observation
 from .edr_verdict import set_edr_verdict
+from .censoring import submission_to_response
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -65,7 +66,8 @@ async def get_submissions(
     
     # Order by ID descending (newest first) and apply pagination
     submissions = query.order_by(Submission.id.desc()).offset(skip).limit(limit).all()
-    return submissions
+    is_admin = user == "admin"
+    return [submission_to_response(submission, is_admin) for submission in submissions]
 
 
 @router.get("/submissions/{submission_id}", response_model=SubmissionResponse)
@@ -80,8 +82,8 @@ async def get_submission(submission_id: int, request: Request, db: Session = Dep
     #user = get_user_from_request(request)
     #if user == "guest" and db_submission.user != "guest":
     #    raise HTTPException(status_code=401, detail="Unauthorized access")
-    
-    return db_submission
+    is_admin = get_user_from_request(request) == "admin"
+    return submission_to_response(db_submission, is_admin)
 
 
 @router.put("/submissions/{submission_id}", response_model=SubmissionResponse)
@@ -174,7 +176,8 @@ async def file_create_submission(
     
     # Retrieve the created submission to return full details
     db_submission = db.query(Submission).options(joinedload(Submission.file), joinedload(Submission.profile)).filter(Submission.id == submission_id).first()
-    return db_submission
+    is_admin = get_user_from_request(request) == "admin"
+    return submission_to_response(db_submission, is_admin)
 
 
 @router.post("/submissions/{submission_id}/shutdown-vm")

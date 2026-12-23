@@ -11,6 +11,7 @@ from .schemas import FileResponse, FileWithSubmissions
 from .db_interface import db_create_file, db_create_submission, db_get_profile_by_name
 from .token_auth import require_auth, get_user_from_request
 from .settings import UPLOAD_DIR
+from .censoring import file_to_response
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -53,7 +54,8 @@ async def get_files(request: Request, skip: int = 0, limit: int = 100, db: Sessi
     if user == "guest":
         files = [f for f in files if f.user == "guest"]
     
-    return files
+    is_admin = user == "admin"
+    return [file_to_response(db_file, is_admin) for db_file in files]
 
 
 @router.get("/files/{file_id}", response_model=FileWithSubmissions)
@@ -68,7 +70,8 @@ async def get_file(file_id: int, request: Request, db: Session = Depends(get_db)
     if user == "guest" and db_file.user != "guest":
         raise HTTPException(status_code=404, detail="File not found")
     
-    return db_file
+    is_admin = user == "admin"
+    return file_to_response(db_file, is_admin)
 
 
 @router.delete("/files/{file_id}")
