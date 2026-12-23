@@ -401,6 +401,12 @@ def profiles_template():
             
             # Check status for each profile
             for profile_name, profile in profiles.items():
+                # Add the name to the template for easier access in templates
+                profile['name'] = profile_name
+
+                if not profile.get('enabled', True):
+                    continue
+
                 url = f"{API_BASE_URL}/api/profiles/{profile['id']}/status"
                 try:
                     status_response = requests.get(url, headers=api_headers())
@@ -417,9 +423,6 @@ def profiles_template():
                     profile['agent_alive'] = False
                     profile['agent_inuse'] = None
                     profile['rededr_alive'] = None
-                
-                # Add the name to the template for easier access in templates
-                profile['name'] = profile_name
         else:
             profiles = {}
     except requests.RequestException:

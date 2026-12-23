@@ -191,6 +191,20 @@ async def get_profile_status(profile_id: int, db: Session = Depends(get_db)):
     rededr_alive: Optional[bool] = None
     vm_status: str = ""
 
+    # Do not contact the VM of a disabled profile
+    if not db_profile.enabled:
+        return {
+            "id": db_profile.id,
+            "vm_ip": db_profile.vm_ip,
+            "port": port,
+            "rededr_port": rededr_port,
+
+            "agent_alive": False,
+            "agent_inuse": None,
+            "rededr_alive": None,
+            "vm_status": "",
+        }
+
     if db_profile.connector == "Live": 
         vm_ip = db_profile.vm_ip or ""
         vm_status = ""
