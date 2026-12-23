@@ -47,7 +47,7 @@ def create_file_submission_page(file_id):
         # Fetch profiles
         profiles_response = requests.get(f"{API_BASE_URL}/api/profiles", headers=api_headers())
         if profiles_response.status_code == 200:
-            profiles = profiles_response.json()
+            profiles = {name: p for name, p in profiles_response.json().items() if p.get("enabled", True)}
         else:
             logger.error(f"Failed to fetch profiles: {profiles_response.status_code}")
             profiles = {}
@@ -103,7 +103,7 @@ def submission_page():
     try:
         response = requests.get(f"{API_BASE_URL}/api/profiles", headers=api_headers())
         if response.status_code == 200:
-            profiles = response.json()
+            profiles = {name: p for name, p in response.json().items() if p.get("enabled", True)}
             
             # If user is not authenticated, hide profiles that require a password
             is_authenticated = not is_auth_enabled() or flask_session.get("authenticated", False)
@@ -509,7 +509,7 @@ def create_file_submission_template(file_id):
         # Fetch profiles
         profiles_response = requests.get(f"{API_BASE_URL}/api/profiles", headers=api_headers())
         if profiles_response.status_code == 200:
-            profiles = profiles_response.json()
+            profiles = {name: p for name, p in profiles_response.json().items() if p.get("enabled", True)}
         else:
             profiles = {}
     except requests.RequestException:

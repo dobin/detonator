@@ -161,6 +161,8 @@ def db_create_submission(
     profile = db_get_profile_by_name(db, profile_name)
     if not profile:
         raise ValueError(f"Profile '{profile_name}' not found")
+    if not profile.enabled:
+        raise ValueError(f"Profile '{profile_name}' is disabled")
     
     # get default_drop_path from profile if none given
     # always make sure drop_path is set

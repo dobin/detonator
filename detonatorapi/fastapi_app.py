@@ -127,6 +127,8 @@ async def create_submission(
     profile: Profile = db_get_profile_by_name(db, profile_name)
     if not profile:
         raise HTTPException(status_code=400, detail=f"Profile not found: {profile_name}")
+    if not profile.enabled:
+        raise HTTPException(status_code=400, detail=f"Profile is disabled: {profile_name}")
     if len(profile.password) > 0:
         if not password or password != profile.password:
             raise HTTPException(status_code=400, detail="Invalid password for profile")

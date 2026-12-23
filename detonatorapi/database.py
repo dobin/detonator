@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine, Column, Integer, String, LargeBinary, DateTime, ForeignKey, Text, JSON
+from sqlalchemy import create_engine, Column, Integer, String, LargeBinary, DateTime, ForeignKey, Text, JSON, Boolean, true
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, relationship
 from datetime import datetime
@@ -29,6 +29,7 @@ class Profile(Base):
     comment: Mapped[str] = Column(Text, nullable=False, default="")
     data: Mapped[dict] = Column(JSON, default={}, nullable=False)
     password: Mapped[str] = Column(String(255), default="", nullable=False)
+    enabled: Mapped[bool] = Column(Boolean, default=True, server_default=true(), nullable=False)
 
     # Relationship
     submissions: Mapped[List["Submission"]] = relationship("Submission", back_populates="profile")

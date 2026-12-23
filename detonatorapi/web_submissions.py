@@ -141,6 +141,8 @@ async def file_create_submission(
     profile = db_get_profile_by_name(db, profile_name)
     if not profile:
         raise HTTPException(status_code=400, detail="Profile not found")
+    if not profile.enabled:
+        raise HTTPException(status_code=400, detail="Profile is disabled")
     
     # Password check
     if len(profile.password) > 0:
@@ -283,6 +285,9 @@ async def resubmission(
     #if db_submission.status in active_states:
     #    raise HTTPException(status_code=400, detail=f"Cannot resubmit a submission in active state '{db_submission.status}'")
     
+    if db_submission.profile and not db_submission.profile.enabled:
+        raise HTTPException(status_code=400, detail="Profile is disabled")
+
     # Delete all SubmissionAlerts for this submission
     db.query(SubmissionAlert).filter(SubmissionAlert.submission_id == submission_id).delete()
     

@@ -31,6 +31,7 @@ class ProfileUpdate(BaseModel):
 
 class ProfileResponse(ProfileBase):
     id: int
+    enabled: bool = True
     created_at: datetime
     
     class Config:

@@ -33,6 +33,7 @@ def _censor_profile_for_nonadmin(profile: Profile, is_admin: bool) -> dict:
         "default_drop_path": profile.default_drop_path,
         "comment": profile.comment,
         "created_at": profile.created_at,
+        "enabled": profile.enabled,
     }
     
     if is_admin:
@@ -366,6 +367,26 @@ async def delete_profile(
     db.delete(db_profile)
     db.commit()
     return {"message": f"Profile '{db_profile.name}' deleted successfully"}
+
+
+@router.post("/profiles/{profile_id}/enabled")
+async def set_profile_enabled(
+    profile_id: int,
+    enabled: bool = Form(...),
+    db: Session = Depends(get_db),
+    _: None = Depends(require_auth),
+):
+    """Enable or disable a profile for new submissions"""
+    db_profile = db_get_profile_by_id(db, profile_id)
+    if db_profile is None:
+        raise HTTPException(status_code=404, detail="Profile not found")
+
+    db_profile.enabled = enabled
+    db.commit()
+
+    state = "enabled" if enabled else "disabled"
+    logger.info(f"Profile {profile_id} ({db_profile.name}) {state}")
+    return {"message": f"Profile '{db_profile.name}' {state}", "enabled": enabled}
 
 
 @router.post("/profiles/{profile_id}/release_lock")

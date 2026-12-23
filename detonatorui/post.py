@@ -320,6 +320,24 @@ def delete_profile(profile_id):
         return jsonify({"error": f"Could not delete profile: {str(e)}"}), 500
 
 
+@post_bp.route("/api/profiles/<int:profile_id>/enabled", methods=["POST"])
+def set_profile_enabled(profile_id):
+    """Proxy endpoint to enable or disable a profile via FastAPI"""
+    try:
+        response = requests.post(
+            f"{API_BASE_URL}/api/profiles/{profile_id}/enabled",
+            data=request.form.to_dict(),
+            headers=api_headers(),
+        )
+        result = handle_api_response(response, "profile enable/disable")
+        if isinstance(result, tuple):
+            return result
+        return jsonify(result), response.status_code
+    except requests.RequestException as e:
+        logger.exception(f"Exception while enabling/disabling profile {profile_id}: {e}")
+        return jsonify({"error": f"Could not update profile: {str(e)}"}), 500
+
+
 @post_bp.route("/api/profiles/<int:profile_id>/release_lock", methods=["POST"])
 def release_lock(profile_id):
     """Proxy endpoint to release a profile lock via FastAPI"""

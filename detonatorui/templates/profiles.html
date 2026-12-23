@@ -87,6 +87,24 @@ function deleteProfile(profileId, profileName) {
     }
 }
 
+function setProfileEnabled(profileId, enabled) {
+    fetch(`/api/profiles/${profileId}/enabled`, {
+        method: 'POST',
+        body: new URLSearchParams({ enabled: enabled })
+    })
+    .then(response => response.json())
+    .then(data => {
+        if (data.error || data.detail) {
+            alert('Error: ' + (data.error || data.detail));
+        } else {
+            htmx.ajax('GET', '/templates/profiles', {target: '#profiles-list', swap: 'innerHTML'});
+        }
+    })
+    .catch(error => {
+        alert('Error: ' + error);
+    });
+}
+
 function releaseLock(profileId, profileName) {
     if (confirm(`Are you sure you want to release the lock for profile "${profileName}"?`)) {
         fetch(`/api/profiles/${profileId}/release_lock`, {
