@@ -69,6 +69,9 @@ async def get_profiles(request: Request, db: Session = Depends(get_db)):
     # Convert to dict format similar to old templates
     ret = {}
     for profile in profiles:
+        # Guests only get to see enabled profiles
+        if not is_admin and not profile.enabled:
+            continue
         requires_password: bool = len(profile.password) > 0
         profile_data = _censor_profile_for_nonadmin(profile, is_admin)
         ret[profile.name] = {
@@ -172,6 +175,8 @@ async def get_profile(request: Request, profile_id: int, db: Session = Depends(g
         raise HTTPException(status_code=404, detail="Profile not found")
 
     is_admin = get_user_from_request(request) == "admin"
+    if not is_admin and not db_profile.enabled:
+        raise HTTPException(status_code=404, detail="Profile not found")
     return _censor_profile_for_nonadmin(db_profile, is_admin)
 
 
