@@ -52,21 +52,23 @@ function refreshSubmission() {
     {% if submission %}
     const submissionId = {{ submission.id }};
     htmx.ajax('GET', `/templates/submission-details/${submissionId}`, {
+        source: '#submission-details-container',
         target: '#submission-details-container',
         swap: 'innerHTML'
-    }).then(() => {
-        // Scroll to bottom of log elements after refresh
-        document.querySelectorAll('[data-scroll-bottom]').forEach(el => {
-            el.scrollTop = el.scrollHeight;
-        });
     });
     {% endif %}
 }
 
-// Auto-refresh every 5 seconds if submission is running
-{% if submission and submission.status in ['fresh', 'running'] %}
-setInterval(refreshSubmission, 5000);
-{% endif %}
+// Scroll to bottom of log elements, only when new content arrived
+document.getElementById('submission-details-container').addEventListener('htmx:afterSettle', () => {
+    document.querySelectorAll('[data-scroll-bottom]').forEach(el => {
+        el.scrollTop = el.scrollHeight;
+    });
+});
+
+// Auto-refresh every 5 seconds as long as the submission is unfinished
+startPolling(refreshSubmission, () =>
+    document.querySelector('#submission-details-container [data-poll-active="true"]') ? 5000 : Infinity);
 
 // Initial scroll to bottom for logs
 document.addEventListener('DOMContentLoaded', () => {

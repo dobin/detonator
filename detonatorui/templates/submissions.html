@@ -96,7 +96,6 @@
 </div>
 
 <script>
-    let autoRefreshInterval;
     let debounceTimer;
 
     function buildFilterUrl() {
@@ -139,6 +138,7 @@
     function applyFilters() {
         const url = buildFilterUrl();
         htmx.ajax('GET', url, {
+            source: '#submissions-container',
             target: '#submissions-container',
             swap: 'innerHTML'
         });
@@ -149,27 +149,15 @@
         debounceTimer = setTimeout(applyFilters, 500);
     }
 
-    function startAutoRefresh() {
-        // Clear any existing interval
-        if (autoRefreshInterval) {
-            clearInterval(autoRefreshInterval);
-        }
-        
-        // Start new interval that respects current filters
-        autoRefreshInterval = setInterval(function() {
-            const url = buildFilterUrl();
-            htmx.ajax('GET', url, {
-                target: '#submissions-container',
-                swap: 'innerHTML'
-            });
-        }, 5000); // Refresh every 5 seconds
+    // 5s while a listed submission is unfinished, otherwise 30s (to see new ones)
+    function refreshDelay() {
+        return document.querySelector('#submissions-container [data-poll-active="true"]') ? 5000 : 30000;
     }
 
     function filterSubmissions(status) {
         // Legacy function kept for compatibility
         document.getElementById('status-filter').value = status;
         applyFilters();
-        startAutoRefresh();
     }
 
     function clearFilters() {
@@ -228,7 +216,7 @@
         applyFilters();
         
         // Start auto-refresh when page loads
-        startAutoRefresh();
+        startPolling(applyFilters, refreshDelay);
     });
 </script>
 {% endblock %}

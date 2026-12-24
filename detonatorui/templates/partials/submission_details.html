@@ -1,5 +1,5 @@
 {% if submission %}
-<div class="space-y-4">
+<div class="space-y-4" data-poll-active="{{ 'true' if is_submission_active(submission) else 'false' }}">
     <table class="min-w-full text-sm border border-card">
         <tbody class="bg-table">
             <tr>

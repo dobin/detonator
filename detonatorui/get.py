@@ -1,5 +1,6 @@
-from flask import Blueprint,  render_template, request, jsonify, redirect, url_for, flash, session as flask_session
+from flask import Blueprint,  render_template, request, jsonify, redirect, url_for, flash, make_response, session as flask_session
 from typing import Optional, Dict
+import hashlib
 import requests
 import logging
 import json
@@ -11,6 +12,17 @@ from .auth import api_headers, is_auth_enabled
 
 get_bp = Blueprint('get', __name__)
 logger = logging.getLogger(__name__)
+
+
+def render_if_changed(template: str, **context):
+    """Render a partial, or return 204 if the browser already shows exactly this."""
+    html = render_template(template, **context)
+    content_hash = hashlib.sha256(html.encode()).hexdigest()
+    if request.headers.get("X-Content-Hash") == content_hash:
+        return "", 204
+    response = make_response(html)
+    response.headers["X-Content-Hash"] = content_hash
+    return response
 
 
 # MAIN Pages
@@ -353,7 +365,7 @@ def submissions_template():
     except requests.RequestException:
         submissions = []
     
-    return render_template("partials/submissions_list.html", submissions=submissions)
+    return render_if_changed("partials/submissions_list.html", submissions=submissions)
 
 @get_bp.route("/templates/submission-details/<int:submission_id>")
 def submission_details_template(submission_id):
@@ -368,8 +380,8 @@ def submission_details_template(submission_id):
     except requests.RequestException:
         submission = None
 
-    return render_template("partials/submission_details.html", 
-                           submission=submission)
+    return render_if_changed("partials/submission_details.html",
+                             submission=submission)
 
 @get_bp.route("/templates/vms")
 def vms_template():
@@ -428,7 +440,7 @@ def profiles_template():
     except requests.RequestException:
         profiles = {}
     
-    return render_template("partials/profiles_list.html", profiles=profiles)
+    return render_if_changed("partials/profiles_list.html", profiles=profiles)
 
 @get_bp.route("/templates/profiles-overview")
 def profiles_overview_template():

@@ -4,7 +4,7 @@
 </div>
 {% else %}
 
-<div class="grid grid-cols-1 gap-4">
+<div class="grid grid-cols-1 gap-4" data-poll-active="{{ 'true' if submissions|select('active_submission')|list else 'false' }}">
     {% for submission in submissions %}
     <div class="border border-card rounded-lg p-4 hover:shadow-md transition-shadow">
         <div class="flex justify-between items-start">

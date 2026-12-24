@@ -27,8 +27,8 @@
         </div>
         <div id="profiles-list" 
              hx-get="/templates/profiles" 
-             hx-trigger="load, every 10s"
-             hx-swap="innerHTML swap:300ms"
+             hx-trigger="load"
+             hx-swap="innerHTML"
              hx-indicator="#loading-indicator">
             <div class="text-center py-8">
                 <div class="inline-block animate-spin rounded-full h-8 w-8 border-b-2 spinner-border"></div>
@@ -55,6 +55,10 @@ style.textContent = `
     }
 `;
 document.head.appendChild(style);
+
+startPolling(
+    () => htmx.ajax('GET', '/templates/profiles', {source: '#profiles-list', target: '#profiles-list', swap: 'innerHTML'}),
+    () => 60000);
 
 function deleteProfile(profileId, profileName) {
     if (confirm(`Are you sure you want to delete profile "${profileName}"?`)) {

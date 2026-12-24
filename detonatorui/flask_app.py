@@ -108,6 +108,19 @@ def get_status_color(status):
 app.jinja_env.globals.update(get_status_color=get_status_color)
 
 
+def is_submission_active(submission):
+    """Whether a submission is still expected to change without user action."""
+    if submission.get('absorber_status') == 'running':
+        return True
+    status = submission.get('status')
+    if status == 'cleanup_required':
+        # Live VMs wait for an operator; managed VMs continue to be stopped
+        return (submission.get('profile') or {}).get('connector') != 'Live'
+    return status not in ('finished', 'error', 'killed')
+app.jinja_env.globals.update(is_submission_active=is_submission_active)
+app.jinja_env.tests['active_submission'] = is_submission_active
+
+
 def get_submission_status_color(status):
     if not status:
         return 'bg-gray-100 text-gray-800'
