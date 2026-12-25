@@ -62,6 +62,7 @@ class DetonatorClient:
         exec_arguments="",
         randomize_filename=True,
         exec_mode="exec",
+        wait_absorber=False,
     ) -> Optional[str]:
         self.last_submission = None
         self.last_error = None
@@ -119,7 +120,9 @@ class DetonatorClient:
 
         # Wait for completion (alerts are printed during polling)
         print("Polling for alerts until submission is complete...")
-        final_submission = self._wait_for_submission_completion(submission_id)
+        final_submission = self._wait_for_submission_completion(
+            submission_id, wait_absorber=wait_absorber
+        )
         print("")  # because of the ...
         if not final_submission:
             self.last_error = self.last_error or "Submission error"
@@ -143,7 +146,7 @@ class DetonatorClient:
             print(f"Error getting submission: {e}")
             return None
 
-    def _wait_for_submission_completion(self, submission_id, timeout=3600) -> Optional[dict]:
+    def _wait_for_submission_completion(self, submission_id, timeout=3600, wait_absorber=False) -> Optional[dict]:
         start_time = time.time()
         seen_alerts = set()  # Track alerts we've already printed
         absorber_message_printed = False
@@ -182,6 +185,9 @@ class DetonatorClient:
                     # Check if absorber is still running
                     absorber_status = submission.get("absorber_status", "unknown")
                     if absorber_status == "running":
+                        if not wait_absorber:
+                            print("Absorber still running; not waiting (--wait-absorber not set).")
+                            return submission
                         if not absorber_message_printed:
                             print("Absorber still running. Ctrl-c if you wanna cancel early.")
                             absorber_message_printed = True
@@ -349,6 +355,12 @@ def main():
     )
     parser.add_argument("--drop-path", "--droppath", dest="drop_path", default="", help="Path to drop malware files")
     parser.add_argument(
+        "--wait-absorber",
+        action="store_true",
+        default=False,
+        help="Wait until the cloud absorber has finished before returning",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         default=False,
@@ -404,6 +416,7 @@ def main():
                     args.exec_arguments,
                     not args.no_randomize_filename,
                     args.execution_mode,
+                    args.wait_absorber,
                 )
                 if detClient.last_submission is None:
                     error = detClient.last_error or "Submission failed"
@@ -438,6 +451,7 @@ def main():
         args.exec_arguments,
         not args.no_randomize_filename,
         args.execution_mode,
+        args.wait_absorber,
     )
     return 0
 
