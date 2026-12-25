@@ -55,6 +55,31 @@ class TestExecutionDetectionContract(unittest.TestCase):
         _, result = self.execute({"status": "unexpected"})
         self.assertFalse(result.success)
 
+    def test_edr_alert_with_null_detected_at_is_accepted(self):
+        api = AgentApi("127.0.0.1")
+        response = Mock(status_code=200, text="")
+        response.json.return_value = {
+            "success": True,
+            "detected": True,
+            "monitoringEnabled": True,
+            "alerts": [{
+                "alertId": "{A}",
+                "source": "Defender Local",
+                "title": "Behavior:Win32/DroppedKnownMalware",
+                "severity": "Low",
+                "category": "Suspicious Behavior",
+                "detectionSource": "Unknown",
+                "detectedAt": None,
+                "raw": "{}",
+            }],
+        }
+        with patch("detonatorapi.agent.agent_api.requests.get", return_value=response):
+            result = api.GetEdrAlertsResponse()
+        self.assertTrue(result.success)
+        self.assertTrue(result.detected)
+        self.assertEqual(len(result.alerts), 1)
+        self.assertIsNone(result.alerts[0].detectedAt)
+
     def test_each_execution_resets_metadata(self):
         api, _ = self.execute({"status": "virus", "detectionStage": "write", "executionStarted": False})
         response = Mock(status_code=200)

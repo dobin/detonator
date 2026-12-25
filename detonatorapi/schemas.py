@@ -173,7 +173,7 @@ class EdrAlertResponse(BaseModel):
     severity: str
     category: str
     detectionSource: str
-    detectedAt: datetime
+    detectedAt: Optional[datetime] = None
     raw: str
 
     class Config:

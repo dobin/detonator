@@ -2,6 +2,7 @@ import logging
 import requests
 from typing import Optional, Dict, List, Type
 import os
+from datetime import datetime
 from sqlalchemy.orm import Session, joinedload
 
 from detonatorapi.schemas import EdrAlertsResponse
@@ -121,7 +122,7 @@ def absorb_agent_edr_data(db, db_submission: Submission, agentApi: AgentApi,
             severity=alert.severity,
             category=alert.category,
             detection_source=alert.detectionSource,
-            detected_at=alert.detectedAt,
+            detected_at=alert.detectedAt or datetime.utcnow(),
             raw=alert.raw,
             submission_id=db_submission.id
         )
