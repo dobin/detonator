@@ -15,7 +15,6 @@ myfirstvm:
       tenant_id: "00000000-0000-0000-0000-000000000000"
       client_id: "11111111-2222-3333-4444-555555555555"
       hostname: "DESKTOP-12356"
-      device_id: "4234k4j2k3j4k23j4k2j43"
       polling_time_minutes: 15  # Optional; default is 5
 ```
 

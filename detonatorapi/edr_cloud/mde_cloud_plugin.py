@@ -92,7 +92,6 @@ class CloudMdePlugin(EdrCloud):
         device_info = submission.profile.data.get("edr_mde", None)
         if not device_info:
             return False
-        device_id = device_info.get("device_id", None)
         device_hostname = device_info.get("hostname", None)
         if not self.mdeClient:
             raise RuntimeError("MDE Client not initialized")
@@ -110,7 +109,7 @@ class CloudMdePlugin(EdrCloud):
         db_submission_add_log(db, submission, poll_msg)
 
         # Fetch alerts from MDE, convert to our format, and store new alerts in DB
-        mde_alerts = self.mdeClient.fetch_alerts(device_id, device_hostname, time_from, time_to)
+        mde_alerts = self.mdeClient.fetch_alerts(device_hostname, time_from, time_to)
         observed_at = datetime.now(timezone.utc)
         alerts: List[SubmissionAlert] = self.convert_mde_alerts(mde_alerts)
         existing_ids = {alert.alert_id for alert in submission.alerts}

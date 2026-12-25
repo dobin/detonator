@@ -84,7 +84,7 @@ class TestMdeRepoll(unittest.TestCase):
         self.assertEqual(first.status_code, 200, first.text)
         self.assertEqual(first.json()["added"], 1)
         self.assertEqual(second.json()["added"], 0)
-        plugin.mdeClient.fetch_alerts.assert_called_with(None, "host", self.created, self.completed)
+        plugin.mdeClient.fetch_alerts.assert_called_with("host", self.created, self.completed)
         plugin.finish_monitoring.assert_not_called()
         with self.sessions() as db:
             row = db.get(self.database.Submission, 293)

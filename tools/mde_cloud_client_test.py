@@ -71,11 +71,9 @@ def test_mde_client(profile_name: str, submission_to_inject: int) -> bool:
             print(f"\nProfile data keys: {list(profile.data.keys())}")
             return False
         
-        # Add hostname/device_id if not in mde config but available elsewhere
+        # Add hostname if not in mde config but available elsewhere
         if "hostname" not in config and "hostname" in profile.data.get("edr_mde", {}):
             config["hostname"] = profile.data["edr_mde"]["hostname"]
-        if "device_id" not in config and "device_id" in profile.data.get("edr_mde", {}):
-            config["device_id"] = profile.data["edr_mde"]["device_id"]
             
     finally:
         db.close()
@@ -90,7 +88,6 @@ def test_mde_client(profile_name: str, submission_to_inject: int) -> bool:
     print(f"  Tenant ID: {config.get('tenant_id')}")
     print(f"  Client ID: {config.get('client_id')}")
     print(f"  Hostname: {config.get('hostname')}")
-    print(f"  Device ID: {config.get('device_id')}")
     print(f"  Start Time: {start_time.isoformat()}Z (last {days_back} days)")
     print()
     
@@ -115,13 +112,11 @@ def test_mde_client(profile_name: str, submission_to_inject: int) -> bool:
         # Fetch alerts
         print_section("Step 3: Fetch Alerts")
         print(f"Querying for alerts on:")
-        print(f"  Device ID: {config.get('device_id') or 'N/A'}")
         print(f"  Hostname: {config.get('hostname') or 'N/A'}")
         print(f"  Since: {start_time.isoformat()}Z")
         print()
         
         alerts = client.fetch_alerts(
-            device_id=config.get('device_id'),
             hostname=config.get('hostname'),
             start_time=start_time,
             end_time=datetime.utcnow(),

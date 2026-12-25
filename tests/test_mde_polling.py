@@ -65,7 +65,7 @@ class TestMdePolling(unittest.TestCase):
             plugin.poll(Mock(), submission)
             self.assertEqual(log.call_args.args[2],
                              "MDE poll 293: 2026-12-18T12:23:05.678836-12:23:08.678836 UTC, remaining: 120s")
-            plugin.mdeClient.fetch_alerts.assert_called_with(None, "host", created, completed)
+            plugin.mdeClient.fetch_alerts.assert_called_with("host", created, completed)
             clock.utcnow.return_value = completed + timedelta(minutes=3)
             plugin.poll(Mock(), submission)
             self.assertTrue(log.call_args.args[2].endswith("remaining: 0s"))
@@ -73,7 +73,7 @@ class TestMdePolling(unittest.TestCase):
             clock.utcnow.return_value = created + timedelta(days=1)
             plugin.poll(Mock(), submission)
             self.assertIn("-2026-12-19T12:23:05.678836 UTC, remaining: pending completion", log.call_args.args[2])
-            plugin.mdeClient.fetch_alerts.assert_called_with(None, "host", created, clock.utcnow.return_value)
+            plugin.mdeClient.fetch_alerts.assert_called_with("host", created, clock.utcnow.return_value)
 
     def test_new_alert_observation_is_logged_once_after_fetch(self):
         plugin = self.configured_plugin()

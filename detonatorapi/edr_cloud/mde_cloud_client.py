@@ -174,7 +174,6 @@ class MdeCloudClient:
 
     def fetch_alerts(
         self,
-        device_id: Optional[str],
         hostname: Optional[str],
         start_time: datetime,
         end_time: datetime,
@@ -262,13 +261,12 @@ class MdeCloudClient:
     # Not really used by Detonator - can be used manually on cmdline
     def fetch_incidents(
         self,
-        device_id: Optional[str],
         hostname: Optional[str],
         start_time: datetime,
         end_time: datetime,
     ) -> List[dict]:
         """Fetch incidents via Graph API with OData filters."""
-        if not device_id and not hostname:
+        if not hostname:
             return []
 
         start_iso = self._fmt_datetime(start_time)
@@ -418,11 +416,6 @@ if __name__ == "__main__":
         help="Number of days back to search (default: 7).",
     )
     parser.add_argument(
-        "--device-id",
-        default=None,
-        help="Optional device ID for alert queries.",
-    )
-    parser.add_argument(
         "--json",
         action="store_true",
         dest="json_output",
@@ -489,7 +482,6 @@ if __name__ == "__main__":
 
     try:
         alerts = client.fetch_alerts(
-            device_id=args.device_id,
             hostname=args.hostname,
             start_time=start_time,
             end_time=end_time,
@@ -520,7 +512,6 @@ if __name__ == "__main__":
 
     try:
         incidents = client.fetch_incidents(
-            device_id=args.device_id,
             hostname=args.hostname,
             start_time=start_time,
             end_time=end_time,

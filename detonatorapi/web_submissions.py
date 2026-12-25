@@ -220,7 +220,7 @@ def repoll_mde(
             raise RuntimeError("MDE client initialization failed")
         mde_config = profile_data["edr_mde"]
         fetched = plugin.mdeClient.fetch_alerts(
-            mde_config.get("device_id"), mde_config.get("hostname"), created_at, completed_at
+            mde_config.get("hostname"), created_at, completed_at
         )
         observed_at = datetime.now(timezone.utc)
         alerts = plugin.convert_mde_alerts(fetched)
