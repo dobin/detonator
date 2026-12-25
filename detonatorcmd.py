@@ -10,6 +10,8 @@ Usage:
 """
 
 import argparse
+import contextlib
+import json
 import os
 import sys
 import time
@@ -23,6 +25,8 @@ class DetonatorClient:
         self.baseUrl = baseUrl
         self.adminpassword = adminpassword
         self.debug = debug
+        self.last_submission = None
+        self.last_error = None
 
     def get_profiles(self):
         try:
@@ -59,8 +63,11 @@ class DetonatorClient:
         randomize_filename=True,
         exec_mode="exec",
     ) -> Optional[str]:
+        self.last_submission = None
+        self.last_error = None
         if not os.path.exists(filename):
-            print(f"Error: File {filename} does not exist")
+            self.last_error = f"File {filename} does not exist"
+            print(f"Error: {self.last_error}")
             return None
 
         upload_filename = os.path.basename(filename)
@@ -92,6 +99,7 @@ class DetonatorClient:
 
         submission_id = None
         if response.status_code != 200:
+            self.last_error = f"Received status code {response.status_code} from server: {response.text}"
             print(f"Error: Received status code {response.status_code} from server")
             print(response.text)
             return None
@@ -101,10 +109,12 @@ class DetonatorClient:
             status = json_response.get("status")
             print(f"File ID: {json_response.get('file_id')}, Submission ID: {submission_id}")
         except Exception:
+            self.last_error = "Response is not valid JSON"
             print("Response is not valid JSON")
             return None
         if status == "error":
-            print(f"Error during submission: {json_response.get('message')}")
+            self.last_error = f"Error during submission: {json_response.get('message')}"
+            print(self.last_error)
             return None
 
         # Wait for completion (alerts are printed during polling)
@@ -112,8 +122,10 @@ class DetonatorClient:
         final_submission = self._wait_for_submission_completion(submission_id)
         print("")  # because of the ...
         if not final_submission:
+            self.last_error = self.last_error or "Submission error"
             print("Submission error")
             return None
+        self.last_submission = final_submission
         if final_submission.get("edr_verdict"):
             print(f"Submission Result: {final_submission['edr_verdict']}")
         else:
@@ -141,7 +153,8 @@ class DetonatorClient:
             while time.time() - start_time < timeout:
                 submission = self.get_submission(submission_id)
                 if not submission:
-                    print("Error: Could not get submission status")
+                    self.last_error = "Could not get submission status"
+                    print(f"Error: {self.last_error}")
                     return None
 
                 # Check for new alerts
@@ -158,9 +171,10 @@ class DetonatorClient:
                             sys.stdout.flush()
 
                 if submission["status"] == "error":
+                    self.last_error = submission.get("error_message", "No error message provided")
                     print(
                         f"Submission {submission_id} finished with error: "
-                        f"{submission.get('error_message', 'No error message provided')}"
+                        f"{self.last_error}"
                     )
                     return submission
 
@@ -192,7 +206,8 @@ class DetonatorClient:
             print("\nCancelled by user.")
             return submission
 
-        print(f"Timeout waiting for submission {submission_id} to complete")
+        self.last_error = f"Timeout waiting for submission {submission_id} to complete"
+        print(self.last_error)
         return None
 
 
@@ -214,6 +229,86 @@ def print_profiles(profiles):
             image_reference_name = profile.get("data", {}).get("image_reference", "").split("/")[-1]  # Last part
             print(f"    Image Reference: {image_reference_name}")
         print()
+
+
+def _error_result(args, message):
+    """DetonatorAgent-compatible error JSON for MutaGen-ICE's oracle."""
+    return {
+        "file": getattr(args, "filename", None),
+        "dropPath": getattr(args, "drop_path", ""),
+        "droppedFileName": None,
+        "executionMode": getattr(args, "execution_mode", "exec"),
+        "runtime": getattr(args, "runtime", None),
+        "server": args.url.rstrip("/") if getattr(args, "url", None) else None,
+        "profile": getattr(args, "profile", ""),
+        "status": "error",
+        "detected": False,
+        "alerts": [],
+        "alert_count": 0,
+        "error": message,
+        "message": message,
+        "warnings": [],
+    }
+
+
+def _oracle_result(args, submission):
+    """Convert a final Detonator API submission into DetonatorAgent JSON."""
+    alerts = submission.get("alerts") or []
+    if not isinstance(alerts, list):
+        alerts = []
+    verdict = submission.get("edr_verdict") or ""
+    agent_phase = submission.get("agent_phase") or ""
+    detected = verdict in ("detected", "file_detected") or bool(alerts)
+
+    if submission.get("status") == "error" or verdict == "error":
+        status = "error"
+    elif detected:
+        status = "virus"
+    else:
+        status = "ok"
+
+    if agent_phase in ("executing", "finished"):
+        execution_started = True
+    elif agent_phase in ("no_execution", "error"):
+        execution_started = False
+    else:
+        execution_started = None
+
+    detection_stage = None
+    if detected:
+        detection_stage = "write" if verdict == "file_detected" or agent_phase == "no_execution" else "execution"
+
+    file_info = submission.get("file")
+    dropped_filename = file_info.get("filename") if isinstance(file_info, dict) else None
+    error_message = submission.get("error_message") or submission.get("message")
+    if status == "error" and not error_message:
+        error_message = f"Submission {submission.get('id')} failed"
+
+    return {
+        "file": args.filename,
+        "dropPath": args.drop_path,
+        "droppedFileName": dropped_filename,
+        "executionMode": args.execution_mode,
+        "runtime": args.runtime,
+        "server": args.url.rstrip("/"),
+        "profile": args.profile,
+        "submissionId": submission.get("id"),
+        "status": status,
+        "pid": None,
+        "detectionStage": detection_stage,
+        "executionStarted": execution_started,
+        "detectionEvidence": "edr_verdict" if detected else None,
+        "nativeErrorCode": None,
+        "message": error_message,
+        "error": error_message if status == "error" else None,
+        "alerts": alerts,
+        "alert_count": len(alerts),
+        "detected": detected,
+        "monitoringEnabled": None,
+        "absorberStatus": submission.get("absorber_status"),
+        "edrVerdict": verdict,
+        "warnings": [],
+    }
 
 
 def main():
@@ -252,31 +347,79 @@ def main():
         default=False,
         help="Randomize filename before upload",
     )
-    parser.add_argument("--drop-path", default="", help="Path to drop malware files")
+    parser.add_argument("--drop-path", "--droppath", dest="drop_path", default="", help="Path to drop malware files")
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        default=False,
+        help="Emit one DetonatorAgent-compatible JSON result on stdout (for MutaGen-ICE oracle use)",
+    )
 
     # generic
     parser.add_argument("--debug", action="store_true", help="Enable debug output")
 
     args = parser.parse_args()
-
     detClient = DetonatorClient(args.url, args.adminpassword, args.debug)
 
     if not args.filename:
+        if args.json:
+            print(json.dumps(_error_result(args, "filename is required")))
+            return 1
         print("Error: filename is required")
         parser.print_help()
-        return
+        return 0
 
     # Check: if file exists
     if not os.path.exists(args.filename):
-        print(f"Error: File {args.filename} does not exist")
-        return
+        message = f"File {args.filename} does not exist"
+        if args.json:
+            print(json.dumps(_error_result(args, message)))
+            return 1
+        print(f"Error: {message}")
+        return 0
+
+    if args.json:
+        error = None
+        with contextlib.redirect_stdout(sys.stderr):
+            # Check: Profile
+            if not detClient.valid_profile(args.profile):
+                error = f"Profile '{args.profile}' not found"
+                print(f"Error: {error}")
+                print("Available profiles:")
+                print_profiles(detClient.get_profiles())
+            else:
+                print("Detonator Command Line Client")
+                print("-  To be used with Detonator API")
+                print("-  Not DetonatorUI, or DetonatorAgent directly")
+                detClient.submit_file(
+                    args.filename,
+                    args.source_url,
+                    args.file_comment,
+                    args.submission_comment,
+                    args.project,
+                    args.profile,
+                    args.profilepassword,
+                    args.runtime,
+                    args.drop_path,
+                    args.exec_arguments,
+                    not args.no_randomize_filename,
+                    args.execution_mode,
+                )
+                if detClient.last_submission is None:
+                    error = detClient.last_error or "Submission failed"
+        if error is not None:
+            print(json.dumps(_error_result(args, error)))
+            return 1
+        result = _oracle_result(args, detClient.last_submission)
+        print(json.dumps(result))
+        return 1 if result["status"] == "error" else 0
 
     # Check: Profile
     if not detClient.valid_profile(args.profile):
         print(f"Error: Profile '{args.profile}' not found")
         print("Available profiles:")
         print_profiles(detClient.get_profiles())
-        return
+        return 0
 
     print("Detonator Command Line Client")
     print("-  To be used with Detonator API")
@@ -296,7 +439,9 @@ def main():
         not args.no_randomize_filename,
         args.execution_mode,
     )
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
+
