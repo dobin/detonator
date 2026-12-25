@@ -27,7 +27,7 @@ from pathlib import Path
 # Add parent directory to path to import detonatorcmd
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from detonatorcmd.client import DetonatorClient
+from detonatorcmd import DetonatorClient
 
 
 class TestResults:
@@ -114,7 +114,7 @@ def test_file_upload_and_submission(client: DetonatorClient, test_file, profile_
             submission_comment="automated_test",
             project="automated_test",
             profile_name=profile_name,
-            password="",
+            profilepassword="",
             runtime=runtime,
             randomize_filename=False
         )
@@ -190,7 +190,7 @@ def main():
     # Initialize client
     client = DetonatorClient(
         baseUrl=args.url,
-        token=args.token,
+        adminpassword="",
         debug=args.debug
     )
 

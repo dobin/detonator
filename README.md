@@ -63,7 +63,7 @@ The REST API is at `http://localhost:8000`.
 To submit a file on the previously configured `localdetonator`:
 
 ```bash
-(detonator) $ python -m detonatorcmd --profile localdetonator test.exe
+(detonator) $ python detonatorcmd.py --profile localdetonator test.exe
 File ID: 1, Submission ID: 1
 Polling for alerts until submission is complete...
 
@@ -169,8 +169,8 @@ allow a lost lock-acquisition response to be reconciled without unlocking
 another client. Deploy both repositories together for this protocol support.
 
 ```
-(detonator) $ python -m detonatorcmd  --help
-usage: __main__.py [-h] [--url URL] [--profilepassword PROFILEPASSWORD] [--adminpassword ADMINPASSWORD] [--profile PROFILE] [--file-comment FILE_COMMENT]
+(detonator) $ python detonatorcmd.py  --help
+usage: detonatorcmd.py [-h] [--url URL] [--profilepassword PROFILEPASSWORD] [--adminpassword ADMINPASSWORD] [--profile PROFILE] [--file-comment FILE_COMMENT]
                    [--submission-comment SUBMISSION_COMMENT] [--project PROJECT] [--source-url SOURCE_URL] [--exec_arguments EXEC_ARGUMENTS] [--runtime RUNTIME]
                    [--execution-mode {exec,autoit,clickfix}] [--no-randomize-filename] [--drop-path DROP_PATH] [--debug]
                    [filename]
