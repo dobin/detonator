@@ -18,13 +18,17 @@ myfirstvm:
       polling_time_minutes: 15  # Optional; default is 5
 ```
 
-Store the corresponding Azure client secret in `MDE_AZURE_CLIENT_SECRET`. Detonator reads this from either the process environment or a `.env` file in the repository root. To configure the latter, copy `.env.sample` to `.env` and set:
+### What to configure, where, and how to get it
 
-```dotenv
-MDE_AZURE_CLIENT_SECRET=your-client-secret
-```
+| Key | Where to configure | What it is / how to get it |
+|---|---|---|
+| `tenant_id` | `data.edr_mde` in the profile | The Entra **Directory (tenant) ID** of the tenant that holds your MDE data. Get it in `https://entra.microsoft.com` → **Identity** → **Overview** → *Tenant ID*, or in the Azure portal → **Microsoft Entra ID** → **Properties**. |
+| `client_id` | `data.edr_mde` in the profile | The **Application (client) ID** of the Entra App Registration Detonator uses to call Microsoft Graph. Get it in `https://entra.microsoft.com` → **App registrations** → your app → **Overview**. It identifies the app, so use the same value in every profile that uses that app registration. |
+| `hostname` | `data.edr_mde` in the profile | The Windows hostname of the VM being detonated, as reported by MDE. Detonator uses it to match MDE alerts to the submission (it compares against `evidence.hostName` / `deviceDnsName` in the alert). This key is required. |
+| `polling_time_minutes` | `data.edr_mde` in the profile | Optional. How long polling continues after agent cleanup (default: 5). See below. |
+| Client secret | **Not** in the profile | The secret value from the App Registration's **Certificates & secrets**. Store it in the `MDE_AZURE_CLIENT_SECRET` environment variable; Detonator reads it from the process environment or a `.env` file in the repository root. To configure the latter, copy `.env.sample` to `.env` and set:<br>`MDE_AZURE_CLIENT_SECRET=your-client-secret` |
 
-Values supplied through the process environment take precedence over `.env`. Detonator matches new MDE alerts to the configured hostname and resolves collected alerts after polling finishes.
+Values supplied through the process environment take precedence over `.env`. The secret is global (one value for the server), while `tenant_id`, `client_id`, and `hostname` are configured per profile. Detonator matches new MDE alerts to the configured hostname and resolves collected alerts after polling finishes.
 
 Set `data.edr_mde.polling_time_minutes` to an integer from 0 to 5,256,000 to control how long MDE polling continues after agent cleanup (default: 5 minutes). For example, 15 allows more time for alerts to appear. For existing profiles, update the profile's data in the UI or API; changing `profiles_init.yaml` alone does not update profiles already in the database, because the migration skips existing profiles. The setting applies when a new submission starts.
 
@@ -33,15 +37,19 @@ Make sure that all components (Detonator Linux, VM etc.) have the correct time c
 
 ## Entra app configuration
 
-1. In `https://entra.microsoft.com`, create an **App Registration** (single tenant is fine).  
-2. Under **API permissions**, add application permissions for `Microsoft Graph`:  
-   - `SecurityAlert.Read.All` and `SecurityAlert.ReadWrite.All`  
-   - `SecurityIncident.Read.All` and `SecurityIncident.ReadWrite.All` *(needed if you want Detonator to auto-close related incidents)*  
+1. In `https://entra.microsoft.com`, create an **App Registration** (single tenant is fine).
+2. Under **API permissions**, add application permissions for `Microsoft Graph`:
+   - `SecurityAlert.Read.All` and `SecurityAlert.ReadWrite.All`
+   - `SecurityIncident.Read.All` and `SecurityIncident.ReadWrite.All` *(needed if you want Detonator to auto-close related incidents)*
    - `ThreatHunting.Read.All`
-3. Under **Certificates & secrets**, create a **client secret**; copy the value to `MDE_AZURE_CLIENT_SECRET` in the process environment or the repository-root `.env` file.  
-4. Use the app’s **Application (client) ID**, tenant ID in each profile’s `mde` block as shown above, and export `MDE_AZURE_CLIENT_SECRET`. Detonator automatically requests the `https://api.security.microsoft.com/.default` scope, so you don’t need to configure it per profile.
 
-You can test it using `tools/mde_log_test.py` (make sure there are some alerts for that machine). 
+   After adding them, click **Grant admin consent** for the tenant so the application permissions are active.
+3. Under **Certificates & secrets**, create a **client secret**; copy the secret **value** (not the secret ID) to `MDE_AZURE_CLIENT_SECRET` in the process environment or the repository-root `.env` file.
+4. Copy the app’s **Application (client) ID** into `data.edr_mde.client_id` in each profile, and the tenant’s **Directory (tenant) ID** into `data.edr_mde.tenant_id`. Set `data.edr_mde.hostname` to the VM’s Windows hostname.
+
+Detonator automatically requests the `https://graph.microsoft.com/.default` scope during client-credentials auth, so you don’t need to configure a scope per profile.
+
+You can test it using `tools/mde_cloud_client_test.py <profile_name>` (make sure there are some alerts for that machine). 
 
 
 ## Detection window & polling lifecycle
