@@ -121,6 +121,99 @@ app.jinja_env.globals.update(is_submission_active=is_submission_active)
 app.jinja_env.tests['active_submission'] = is_submission_active
 
 
+def get_submission_diagnosis(submission):
+    """Explain failure states in user-facing terms and suggest next actions."""
+    if not submission:
+        return None
+    status = (submission.get('status') or '').lower()
+    verdict = (submission.get('edr_verdict') or '').lower()
+    profile = submission.get('profile') or {}
+    profile_name = profile.get('name') or 'this profile'
+    connector = profile.get('connector') or ''
+
+    observation_note = ""
+    if verdict == 'observation_failed':
+        observation_note = " Local observation also failed, so there is no reliable detection verdict."
+    elif verdict == 'error':
+        observation_note = " The run ended with an error before observation could produce a verdict."
+
+    if status == 'cleanup_required':
+        if connector == 'Live':
+            return {
+                'title': 'Cleanup required: the test VM is still reserved',
+                'what_happened': (
+                    "Detonator started the test, but could not confirm that the process was stopped, "
+                    "final EDR data was collected, or the DetonatorAgent lock was released. "
+                    f"Live profile '{profile_name}' is kept reserved instead of being reused in an unknown state."
+                ),
+                'what_it_means': (
+                    "This run is inconclusive and must not be treated as 'not detected'." + observation_note
+                    + " Any alerts already listed remain valid."
+                ),
+                'next_steps': [
+                    f"An operator must recover the VM/DetonatorAgent for profile '{profile_name}' "
+                    "(for example restart DetonatorAgent or reboot/restore the VM) and check that it responds again.",
+                    "If the agent still reports a stale lock after it is responsive, use Profiles -> Release Lock.",
+                    "Then press Resubmit to run this submission again, or create a new submission.",
+                ],
+            }
+        return {
+            'title': 'Cleanup required: automatic VM cleanup is still pending',
+            'what_happened': (
+                "Detonator could not confirm all cleanup steps. This connector will still stop/revert/remove "
+                "its managed VM automatically instead of leaving it reserved."
+            ),
+            'what_it_means': (
+                "This run is inconclusive and must not be treated as 'not detected'." + observation_note
+                + " Any alerts already listed remain valid."
+            ),
+            'next_steps': [
+                "Wait for the submission status to reach 'finished' or 'error', then refresh this page.",
+                "If it does not progress, check the Server Logs tab and the VM connector status.",
+                "After the profile is healthy again, press Resubmit to rerun the submission.",
+            ],
+        }
+
+    if verdict == 'observation_failed':
+        return {
+            'title': 'Observation incomplete: result is inconclusive',
+            'what_happened': (
+                "A required detector (the local DetonatorAgent EDR collector or a cloud EDR source) "
+                "could not complete or finalize its collection. The Server Logs tab contains the failed request or collector error."
+            ),
+            'what_it_means': (
+                "Detonator cannot confirm whether the file was detected. Do not treat this as a clean "
+                "'not detected'. Any alerts already listed remain valid."
+            ),
+            'next_steps': [
+                "Open Server Logs and look for the failing agent request or collector error.",
+                "If the DetonatorAgent or VM is not responding, recover it (restart the agent or reboot the VM) "
+                f"and verify profile '{profile_name}' shows the agent as reachable.",
+                "Then press Resubmit to rerun the submission, or create a new submission once the profile is healthy.",
+            ],
+        }
+
+    if status == 'error' or verdict == 'error':
+        return {
+            'title': 'Processing failed: no reliable result',
+            'what_happened': (
+                "Detonator could not start or complete the run. Server Logs contains the specific error."
+                + observation_note
+            ),
+            'what_it_means': "No detection conclusion can be drawn from this submission.",
+            'next_steps': [
+                "Check the Server Logs tab for the error message.",
+                f"Verify that profile '{profile_name}' is configured correctly and its agent is reachable.",
+                "Press Resubmit to try again once the problem is fixed.",
+            ],
+        }
+
+    return None
+
+
+app.jinja_env.globals.update(get_submission_diagnosis=get_submission_diagnosis)
+
+
 def get_submission_status_color(status):
     if not status:
         return 'bg-gray-100 text-gray-800'

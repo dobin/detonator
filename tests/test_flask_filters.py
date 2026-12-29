@@ -1,6 +1,6 @@
 import unittest
 
-from detonatorui.flask_app import from_json_filter
+from detonatorui.flask_app import from_json_filter, get_submission_diagnosis
 
 
 class FromJsonFilterTests(unittest.TestCase):
@@ -23,6 +23,36 @@ class FromJsonFilterTests(unittest.TestCase):
         result = from_json_filter("{}")
 
         self.assertEqual(result, {"stdout": "", "stderr": ""})
+
+
+class SubmissionDiagnosisTests(unittest.TestCase):
+    def test_live_cleanup_required_explains_inconclusive_result_and_recovery(self):
+        diagnosis = get_submission_diagnosis({
+            "status": "cleanup_required",
+            "edr_verdict": "observation_failed",
+            "profile": {"name": "mde", "connector": "Live"},
+        })
+        self.assertIn("test VM is still reserved", diagnosis["title"])
+        self.assertIn("inconclusive", diagnosis["what_it_means"])
+        self.assertIn("not detected", diagnosis["what_it_means"])
+        self.assertTrue(any("Resubmit" in step for step in diagnosis["next_steps"]))
+
+    def test_successful_submission_has_no_diagnosis(self):
+        self.assertIsNone(get_submission_diagnosis({
+            "status": "finished",
+            "edr_verdict": "not_detected",
+            "profile": {"name": "mde", "connector": "Live"},
+        }))
+
+    def test_observation_failed_and_error_are_explained(self):
+        for submission, title in (
+            ({"status": "finished", "edr_verdict": "observation_failed",
+              "profile": {"name": "mde", "connector": "Proxmox"}}, "Observation incomplete"),
+            ({"status": "error", "edr_verdict": "error",
+              "profile": {"name": "mde", "connector": "Live"}}, "Processing failed"),
+        ):
+            with self.subTest(submission=submission):
+                self.assertIn(title, get_submission_diagnosis(submission)["title"])
 
 
 if __name__ == "__main__":

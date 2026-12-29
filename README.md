@@ -162,6 +162,12 @@ Managed VMs still proceed to stop/revert/delete after a failed run. A Live VM
 with unresolved cleanup remains reserved in `cleanup_required` for operator
 recovery instead of being reused. Check `agent_phase`, verdict, and server logs
 for the execution outcome; lifecycle completion alone does not imply success.
+Agent request timeouts during observation and cleanup, and missing process/agent
+log retrieval, are recorded in the submission's Server Logs. The UI explains
+`cleanup_required`, `observation_failed`, and `error` results and lists recovery
+steps. To recover a stuck Live profile, restart/recover the VM or DetonatorAgent,
+verify the profile shows the agent as reachable, release any stale lock, then
+resubmit the submission.
 
 Agent/RedEdr requests have finite connect/read timeouts. Uploads are never
 automatically retried, and unknown/malformed responses are failures. Owner tokens

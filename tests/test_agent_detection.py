@@ -179,6 +179,18 @@ class TestDetectionVerdicts(unittest.TestCase):
             self.assertFalse(self.interface.absorb_agent_edr_data(Mock(), submission, api))
             self.assertEqual(submission.edr_verdict, "pending")
 
+    def test_failed_agent_poll_reason_is_written_to_submission_log(self):
+        self.interface.db_submission_add_log.reset_mock()
+        submission = SimpleNamespace(id=7, alerts=[], edr_verdict="pending")
+        api = Mock()
+        api.GetEdrAlertsResponse.return_value = None
+        api.last_error = "request to http://agent/api/logs/edr failed: Read timed out"
+        self.assertFalse(self.interface.absorb_agent_edr_data(Mock(), submission, api))
+        message = self.interface.db_submission_add_log.call_args.args[2]
+        self.assertIn("EDR poll failed", message)
+        self.assertIn("Read timed out", message)
+        self.assertEqual(submission.edr_verdict, "pending")
+
     def test_finalization_distinguishes_negative_failed_disabled_and_cloud_pending(self):
         for success, enabled, cloud, expected in (
             (True, True, False, "not_detected"),
@@ -623,6 +635,13 @@ class TestEdrResponseHealth(unittest.TestCase):
     def test_old_agent_without_stop_endpoint_cannot_produce_final_negative(self):
         result, _, _ = self.read({}, finalize=True, status_code=404)
         self.assertIsNone(result)
+
+    def test_edr_request_failure_records_reason(self):
+        api = AgentApi("127.0.0.1")
+        with patch("detonatorapi.agent.agent_api.requests.get", side_effect=requests.Timeout("read timed out")):
+            self.assertIsNone(api.GetEdrAlertsResponse())
+        self.assertIn("read timed out", api.last_error)
+        self.assertIn("/api/logs/edr", api.last_error)
 
 
 if __name__ == "__main__":

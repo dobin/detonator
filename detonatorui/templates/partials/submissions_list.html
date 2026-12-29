@@ -61,6 +61,14 @@
                         </p>
                         {% endif %}
                         
+                        {% set diagnosis = get_submission_diagnosis(submission) %}
+                        {% if diagnosis %}
+                        <p class="text-xs text-red-700 mt-2">
+                            <strong>{{ diagnosis.title }}</strong>
+                            <a href="/submissions/{{ submission.id }}" class="link-info hover:underline">What to do</a>
+                        </p>
+                        {% endif %}
+
                         <div class="text-description text-xs mt-2">
                             <p>Created: {{ submission.created_at|strftime('%Y-%m-%d %H:%M:%S') }}</p>
                             {% if submission.completed_at %}

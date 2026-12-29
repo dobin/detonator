@@ -59,6 +59,23 @@ function refreshSubmission() {
     {% endif %}
 }
 
+async function resubmitSubmissionFromDetails() {
+    {% if submission %}
+    if (!confirm('Are you sure you want to resubmit this submission? It will be reset to fresh status and requeued.')) return;
+    try {
+        const response = await fetch('/api/submissions/{{ submission.id }}/resubmission', {method: 'POST'});
+        const data = await response.json();
+        if (!response.ok || data.error) {
+            alert('Error resubmitting: ' + (data.error || data.detail || 'request failed'));
+            return;
+        }
+        refreshSubmission();
+    } catch (error) {
+        alert('Failed to resubmit submission');
+    }
+    {% endif %}
+}
+
 // Scroll to bottom of log elements, only when new content arrived
 document.getElementById('submission-details-container').addEventListener('htmx:afterSettle', () => {
     document.querySelectorAll('[data-scroll-bottom]').forEach(el => {
