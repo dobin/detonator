@@ -165,9 +165,15 @@ for the execution outcome; lifecycle completion alone does not imply success.
 Agent request timeouts during observation and cleanup, and missing process/agent
 log retrieval, are recorded in the submission's Server Logs. The UI explains
 `cleanup_required`, `observation_failed`, and `error` results and lists recovery
-steps. To recover a stuck Live profile, restart/recover the VM or DetonatorAgent,
-verify the profile shows the agent as reachable, release any stale lock, then
-resubmit the submission.
+steps. A submission can remain in `cleanup_required` even after its profile's VM
+and DetonatorAgent are healthy again; the status records that cleanup was not
+confirmed for that run, not the current profile health. Likewise
+`observation_failed` means a required collector failed to complete, not
+necessarily that DetonatorAgent is broken (the cloud collector may have failed
+instead). Check Server Logs to identify the failing request, recover the
+detector/agent if needed (restart DetonatorAgent/VM if the agent timed out or is
+unreachable), verify the profile shows the agent as reachable, release any stale
+lock, then resubmit the submission to rerun it and clear the state.
 
 Agent/RedEdr requests have finite connect/read timeouts. Uploads are never
 automatically retried, and unknown/malformed responses are failures. Owner tokens

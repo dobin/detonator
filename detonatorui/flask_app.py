@@ -140,21 +140,24 @@ def get_submission_diagnosis(submission):
     if status == 'cleanup_required':
         if connector == 'Live':
             return {
-                'title': 'Cleanup required: the test VM is still reserved',
+                'title': 'Cleanup not confirmed: check the VM\'s DetonatorAgent before resubmitting',
                 'what_happened': (
-                    "Detonator started the test, but could not confirm that the process was stopped, "
-                    "final EDR data was collected, or the DetonatorAgent lock was released. "
-                    f"Live profile '{profile_name}' is kept reserved instead of being reused in an unknown state."
+                    "Detonator could not confirm that the process was stopped, final EDR data was collected, "
+                    "or the DetonatorAgent lock was released. This submission is therefore still marked "
+                    f"'cleanup_required', and Live profile '{profile_name}' was kept reserved at the time. "
+                    "This can be a timeout or lost response; the VM and DetonatorAgent may already be healthy again now."
                 ),
                 'what_it_means': (
-                    "This run is inconclusive and must not be treated as 'not detected'." + observation_note
-                    + " Any alerts already listed remain valid."
+                    "The cleanup status is separate from the scan result: this run is inconclusive and must not "
+                    "be treated as 'not detected'." + observation_note + " Any alerts already listed remain valid."
                 ),
                 'next_steps': [
-                    f"An operator must recover the VM/DetonatorAgent for profile '{profile_name}' "
-                    "(for example restart DetonatorAgent or reboot/restore the VM) and check that it responds again.",
-                    "If the agent still reports a stale lock after it is responsive, use Profiles -> Release Lock.",
-                    "Then press Resubmit to run this submission again, or create a new submission.",
+                    "Open Server Logs and check which cleanup or agent request failed.",
+                    f"If the logs show DetonatorAgent timeouts or connection failures, check the VM's DetonatorAgent "
+                    f"for profile '{profile_name}' (restart DetonatorAgent or reboot the VM if needed), verify the agent "
+                    "is reachable, and release any stale lock on the Profiles page.",
+                    "Then press Resubmit to run this submission again (this clears the 'cleanup_required' state), "
+                    "or create a new submission.",
                 ],
             }
         return {
@@ -179,17 +182,20 @@ def get_submission_diagnosis(submission):
             'title': 'Observation incomplete: result is inconclusive',
             'what_happened': (
                 "A required detector (the local DetonatorAgent EDR collector or a cloud EDR source) "
-                "could not complete or finalize its collection. The Server Logs tab contains the failed request or collector error."
+                "could not complete or finalize its collection. This can be caused by the agent, the cloud source, "
+                "a timeout, or an invalid/incomplete response; it does not by itself mean DetonatorAgent is broken."
             ),
             'what_it_means': (
                 "Detonator cannot confirm whether the file was detected. Do not treat this as a clean "
                 "'not detected'. Any alerts already listed remain valid."
             ),
             'next_steps': [
-                "Open Server Logs and look for the failing agent request or collector error.",
-                "If the DetonatorAgent or VM is not responding, recover it (restart the agent or reboot the VM) "
-                f"and verify profile '{profile_name}' shows the agent as reachable.",
-                "Then press Resubmit to rerun the submission, or create a new submission once the profile is healthy.",
+                "Open Server Logs and identify which collector failed and why (the specific timeout/error is recorded there).",
+                "If the local DetonatorAgent failed (timeouts/unreachable/bad response), check the VM's DetonatorAgent "
+                f"for profile '{profile_name}' and restart DetonatorAgent or reboot the VM if needed. "
+                "If the cloud collector failed, check its configuration/connectivity instead.",
+                "Once the failing collector is healthy, press Resubmit to rerun the submission "
+                "(or create a new submission).",
             ],
         }
 

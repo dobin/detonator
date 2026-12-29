@@ -6,6 +6,7 @@
 
 <div class="grid grid-cols-1 gap-4" data-poll-active="{{ 'true' if submissions|select('active_submission')|list else 'false' }}">
     {% for submission in submissions %}
+    {% set diagnosis = get_submission_diagnosis(submission) %}
     <div class="border border-card rounded-lg p-4 hover:shadow-md transition-shadow">
         <div class="flex justify-between items-start">
             <div class="flex-1">
@@ -61,14 +62,6 @@
                         </p>
                         {% endif %}
                         
-                        {% set diagnosis = get_submission_diagnosis(submission) %}
-                        {% if diagnosis %}
-                        <p class="text-xs text-red-700 mt-2">
-                            <strong>{{ diagnosis.title }}</strong>
-                            <a href="/submissions/{{ submission.id }}" class="link-info hover:underline">What to do</a>
-                        </p>
-                        {% endif %}
-
                         <div class="text-description text-xs mt-2">
                             <p>Created: {{ submission.created_at|strftime('%Y-%m-%d %H:%M:%S') }}</p>
                             {% if submission.completed_at %}
@@ -120,6 +113,26 @@
                             <pre class="bg-card-header p-2 rounded text-sm max-h-32 overflow-y-auto" data-scroll-bottom
                                 >{{(submission.server_logs.strip().split('\n')[-5:]|join('\n')).strip()}}
                             </pre>
+                        {% endif %}
+
+                        {% if diagnosis %}
+                        <div class="text-center text-xs text-red-700 mt-3">
+                            <strong>{{ diagnosis.title }}</strong>
+                            <button type="button" onclick="showDiagnosisPopup({{ submission.id }})" class="link-info hover:underline ml-1">What to do</button>
+                        </div>
+                        <div id="diagnosis-data-{{ submission.id }}" class="hidden">
+                            <div data-diagnosis-title>{{ diagnosis.title }}</div>
+                            <div data-diagnosis-body>
+                                <p><strong>What happened:</strong> {{ diagnosis.what_happened }}</p>
+                                <p><strong>What it means:</strong> {{ diagnosis.what_it_means }}</p>
+                                <p><strong>What you can do:</strong></p>
+                                <ul class="list-disc pl-5 space-y-1">
+                                    {% for step in diagnosis.next_steps %}
+                                    <li>{{ step }}</li>
+                                    {% endfor %}
+                                </ul>
+                            </div>
+                        </div>
                         {% endif %}
                     </div>
                 </div>
@@ -245,6 +258,50 @@ if (typeof submissionStopExec === 'undefined') {
                 alert('Failed to stop submission');
             });
         }
+    };
+}
+
+// Diagnosis popup for failed/cleanup-required submissions
+if (typeof showDiagnosisPopup === 'undefined') {
+    window.hideDiagnosisPopup = function() {
+        const popup = document.getElementById('diagnosis-popup');
+        if (popup) {
+            popup.classList.add('hidden');
+            popup.classList.remove('flex');
+        }
+    };
+    window.showDiagnosisPopup = function(submissionId) {
+        const data = document.getElementById('diagnosis-data-' + submissionId);
+        if (!data) return;
+        let popup = document.getElementById('diagnosis-popup');
+        if (!popup) {
+            popup = document.createElement('div');
+            popup.id = 'diagnosis-popup';
+            popup.className = 'hidden fixed inset-0 z-50 items-center justify-center p-4 bg-gray-900';
+            popup.setAttribute('role', 'dialog');
+            popup.setAttribute('aria-modal', 'true');
+            popup.innerHTML = `
+                <div class="bg-card border border-divider rounded shadow-2xl w-full" style="max-width: 560px;">
+                    <div class="flex justify-between items-center p-4 border-b border-divider">
+                        <h3 id="diagnosis-popup-title" class="text-label font-medium text-base"></h3>
+                        <button type="button" onclick="hideDiagnosisPopup()" class="text-label hover:text-red-500 text-2xl leading-none" aria-label="Close">&times;</button>
+                    </div>
+                    <div id="diagnosis-popup-body" class="p-4 text-sm text-label space-y-2"></div>
+                </div>`;
+            document.body.appendChild(popup);
+            popup.addEventListener('click', (event) => {
+                if (event.target === popup) hideDiagnosisPopup();
+            });
+            document.addEventListener('keydown', (event) => {
+                if (event.key === 'Escape') hideDiagnosisPopup();
+            });
+        }
+        document.getElementById('diagnosis-popup-title').textContent =
+            data.querySelector('[data-diagnosis-title]').textContent;
+        document.getElementById('diagnosis-popup-body').innerHTML =
+            data.querySelector('[data-diagnosis-body]').innerHTML;
+        popup.classList.remove('hidden');
+        popup.classList.add('flex');
     };
 }
 </script>

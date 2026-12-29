@@ -32,10 +32,21 @@ class SubmissionDiagnosisTests(unittest.TestCase):
             "edr_verdict": "observation_failed",
             "profile": {"name": "mde", "connector": "Live"},
         })
-        self.assertIn("test VM is still reserved", diagnosis["title"])
+        self.assertIn("DetonatorAgent", diagnosis["title"])
+        self.assertIn("separate from the scan result", diagnosis["what_it_means"])
         self.assertIn("inconclusive", diagnosis["what_it_means"])
         self.assertIn("not detected", diagnosis["what_it_means"])
         self.assertTrue(any("Resubmit" in step for step in diagnosis["next_steps"]))
+        self.assertTrue(any("If the logs show DetonatorAgent" in step for step in diagnosis["next_steps"]))
+
+    def test_observation_failed_does_not_claim_agent_is_broken(self):
+        diagnosis = get_submission_diagnosis({
+            "status": "finished",
+            "edr_verdict": "observation_failed",
+            "profile": {"name": "mde", "connector": "Live"},
+        })
+        self.assertIn("does not by itself mean DetonatorAgent is broken", diagnosis["what_happened"])
+        self.assertTrue(any("cloud collector failed" in step for step in diagnosis["next_steps"]))
 
     def test_successful_submission_has_no_diagnosis(self):
         self.assertIsNone(get_submission_diagnosis({
