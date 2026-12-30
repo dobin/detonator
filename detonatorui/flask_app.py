@@ -140,24 +140,25 @@ def get_submission_diagnosis(submission):
     if status == 'cleanup_required':
         if connector == 'Live':
             return {
-                'title': 'Cleanup not confirmed: check the VM\'s DetonatorAgent before resubmitting',
+                'title': f"Blocking profile '{profile_name}': resolve this cleanup_required submission",
                 'what_happened': (
                     "Detonator could not confirm that the process was stopped, final EDR data was collected, "
-                    "or the DetonatorAgent lock was released. This submission is therefore still marked "
-                    f"'cleanup_required', and Live profile '{profile_name}' was kept reserved at the time. "
-                    "This can be a timeout or lost response; the VM and DetonatorAgent may already be healthy again now."
+                    "or the DetonatorAgent lock was released. This submission therefore remains "
+                    f"'cleanup_required'. On a Live profile that keeps profile '{profile_name}' reserved and "
+                    "blocks all new submissions using it, even if the VM and DetonatorAgent are healthy again now."
                 ),
                 'what_it_means': (
                     "The cleanup status is separate from the scan result: this run is inconclusive and must not "
-                    "be treated as 'not detected'." + observation_note + " Any alerts already listed remain valid."
+                    "be treated as 'not detected'." + observation_note + " Any alerts already listed remain valid. "
+                    "New submissions on this profile cannot start until this submission is resubmitted or deleted."
                 ),
                 'next_steps': [
-                    "Open Server Logs and check which cleanup or agent request failed.",
-                    f"If the logs show DetonatorAgent timeouts or connection failures, check the VM's DetonatorAgent "
-                    f"for profile '{profile_name}' (restart DetonatorAgent or reboot the VM if needed), verify the agent "
-                    "is reachable, and release any stale lock on the Profiles page.",
-                    "Then press Resubmit to run this submission again (this clears the 'cleanup_required' state), "
-                    "or create a new submission.",
+                    "If you do not need to rerun this scan: delete this submission to release the profile.",
+                    "If you want to rerun it: press Resubmit (this resets the submission to fresh and clears "
+                    "'cleanup_required'), or create a new submission after deleting this one.",
+                    "Only if Server Logs show DetonatorAgent timeouts or connection failures: check the VM's "
+                    f"DetonatorAgent for profile '{profile_name}' first (restart DetonatorAgent or reboot the VM "
+                    "if needed), verify the agent is reachable, and release any stale lock on the Profiles page.",
                 ],
             }
         return {

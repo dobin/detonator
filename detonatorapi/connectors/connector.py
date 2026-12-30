@@ -50,6 +50,10 @@ class ConnectorBase:
         """
         return True
 
+    def availability_status(self, submission_id: int) -> tuple[bool, Optional[str]]:
+        """Return (available, user-facing reason when unavailable)."""
+        return self.is_available(submission_id), None
+
     def instantiate(self, submission_id: int):
         raise NotImplementedError("This method should be overridden by subclasses")
 

@@ -32,12 +32,14 @@ class SubmissionDiagnosisTests(unittest.TestCase):
             "edr_verdict": "observation_failed",
             "profile": {"name": "mde", "connector": "Live"},
         })
-        self.assertIn("DetonatorAgent", diagnosis["title"])
+        self.assertIn("Blocking profile 'mde'", diagnosis["title"])
+        self.assertIn("blocks all new submissions", diagnosis["what_happened"])
         self.assertIn("separate from the scan result", diagnosis["what_it_means"])
         self.assertIn("inconclusive", diagnosis["what_it_means"])
         self.assertIn("not detected", diagnosis["what_it_means"])
-        self.assertTrue(any("Resubmit" in step for step in diagnosis["next_steps"]))
-        self.assertTrue(any("If the logs show DetonatorAgent" in step for step in diagnosis["next_steps"]))
+        self.assertTrue(any("delete this submission" in step for step in diagnosis["next_steps"]))
+        self.assertTrue(any("press Resubmit" in step for step in diagnosis["next_steps"]))
+        self.assertTrue(any("Only if Server Logs show DetonatorAgent" in step for step in diagnosis["next_steps"]))
 
     def test_observation_failed_does_not_claim_agent_is_broken(self):
         diagnosis = get_submission_diagnosis({
