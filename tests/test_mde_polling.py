@@ -42,6 +42,37 @@ class TestMdePolling(unittest.TestCase):
         plugin.InitializeClient({"edr_mde": {"tenant_id": "tenant", "client_id": "client", **settings}})
         return plugin
 
+    def test_convert_mde_alerts_prefers_threat_display_name(self):
+        plugin = self.configured_plugin()
+        raw_alerts = [
+            {
+                "id": "alert-1",
+                "title": "An active 'Bearfoos' malware was blocked",
+                "threatDisplayName": "Trojan:Win32/Bearfoos.B!ml",
+                "threatFamilyName": "Bearfoos",
+                "severity": "low",
+                "categories": ["Malware"],
+                "detectionSource": "antivirus",
+                "firstActivityDateTime": "2026-12-31T09:23:33.7546071Z",
+            },
+            {
+                "id": "alert-2",
+                "title": "A process was injected with potentially malicious code",
+                "severity": "medium",
+                "category": "DefenseEvasion",
+                "detectionSource": "microsoftDefenderForEndpoint",
+            },
+        ]
+        with patch.object(self.mde, "SubmissionAlert", side_effect=lambda **kw: SimpleNamespace(**kw)):
+            converted = plugin.convert_mde_alerts(raw_alerts)
+
+        self.assertEqual(converted[0].title, "Trojan:Win32/Bearfoos.B!ml")
+        self.assertEqual(converted[0].additional_data, {
+            "mde_title": "An active 'Bearfoos' malware was blocked",
+        })
+        self.assertEqual(converted[1].title, "A process was injected with potentially malicious code")
+        self.assertEqual(converted[1].additional_data, {})
+
     def test_duration_defaults_and_validation(self):
         self.assertEqual(self.configured_plugin().polling_time, timedelta(minutes=5))
         self.assertEqual(self.configured_plugin(polling_time_minutes=15).polling_time, timedelta(minutes=15))

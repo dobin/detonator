@@ -138,6 +138,15 @@ class CloudMdePlugin(EdrCloud):
     def convert_mde_alerts(self, alerts: List[dict]) -> List[SubmissionAlert]:
         converted_alerts: List[SubmissionAlert] = []
         for alert in alerts:
+            # Graph's "title" is a human description ("An active 'X' malware was
+            # blocked"), while threatDisplayName is the actual Defender threat
+            # name ("Trojan:Win32/X.B!ml") used by threat-intel enrichment and
+            # shown in the Threat column. Prefer it whenever it is present.
+            mde_title = alert.get("title")
+            threat_name = alert.get("threatDisplayName")
+            if isinstance(threat_name, str):
+                threat_name = threat_name.strip() or None
+            title = threat_name or mde_title
             # We have: 
             #   createdDatetime
             #   lastUpdateDateTime
@@ -159,14 +168,16 @@ class CloudMdePlugin(EdrCloud):
             else:
                 category = alert.get("category", "")
 
-            additional_data = {}  # Todo?
+            additional_data = {}
+            if isinstance(mde_title, str) and mde_title and title != mde_title:
+                additional_data["mde_title"] = mde_title
 
             submissionAlert = SubmissionAlert(
                 source="MDE Cloud Plugin",
                 raw=json.dumps(alert),
-                
+
                 alert_id=alert.get("id"),
-                title=alert.get("title"),
+                title=title,
                 severity=alert.get("severity"),
                 category=category,
                 
