@@ -121,6 +121,106 @@ app.jinja_env.globals.update(is_submission_active=is_submission_active)
 app.jinja_env.tests['active_submission'] = is_submission_active
 
 
+def get_submission_diagnosis(submission):
+    """Explain failure states in user-facing terms and suggest next actions."""
+    if not submission:
+        return None
+    status = (submission.get('status') or '').lower()
+    verdict = (submission.get('edr_verdict') or '').lower()
+    profile = submission.get('profile') or {}
+    profile_name = profile.get('name') or 'this profile'
+    connector = profile.get('connector') or ''
+
+    observation_note = ""
+    if verdict == 'observation_failed':
+        observation_note = " Local observation also failed, so there is no reliable detection verdict."
+    elif verdict == 'error':
+        observation_note = " The run ended with an error before observation could produce a verdict."
+
+    if status == 'cleanup_required':
+        if connector == 'Live':
+            return {
+                'title': f"Blocking profile '{profile_name}': resolve this cleanup_required submission",
+                'what_happened': (
+                    "Detonator could not confirm that the process was stopped, final EDR data was collected, "
+                    "or the DetonatorAgent lock was released. This submission therefore remains "
+                    f"'cleanup_required'. On a Live profile that keeps profile '{profile_name}' reserved and "
+                    "blocks all new submissions using it, even if the VM and DetonatorAgent are healthy again now."
+                ),
+                'what_it_means': (
+                    "The cleanup status is separate from the scan result: this run is inconclusive and must not "
+                    "be treated as 'not detected'." + observation_note + " Any alerts already listed remain valid. "
+                    "New submissions on this profile cannot start until this submission is resubmitted or deleted."
+                ),
+                'next_steps': [
+                    "If you do not need to rerun this scan: delete this submission to release the profile.",
+                    "If you want to rerun it: press Resubmit (this resets the submission to fresh and clears "
+                    "'cleanup_required'), or create a new submission after deleting this one.",
+                    "Only if Server Logs show DetonatorAgent timeouts or connection failures: check the VM's "
+                    f"DetonatorAgent for profile '{profile_name}' first (restart DetonatorAgent or reboot the VM "
+                    "if needed), verify the agent is reachable, and release any stale lock on the Profiles page.",
+                ],
+            }
+        return {
+            'title': 'Cleanup required: automatic VM cleanup is still pending',
+            'what_happened': (
+                "Detonator could not confirm all cleanup steps. This connector will still stop/revert/remove "
+                "its managed VM automatically instead of leaving it reserved."
+            ),
+            'what_it_means': (
+                "This run is inconclusive and must not be treated as 'not detected'." + observation_note
+                + " Any alerts already listed remain valid."
+            ),
+            'next_steps': [
+                "Wait for the submission status to reach 'finished' or 'error', then refresh this page.",
+                "If it does not progress, check the Server Logs tab and the VM connector status.",
+                "After the profile is healthy again, press Resubmit to rerun the submission.",
+            ],
+        }
+
+    if verdict == 'observation_failed':
+        return {
+            'title': 'Observation incomplete: result is inconclusive',
+            'what_happened': (
+                "A required detector (the local DetonatorAgent EDR collector or a cloud EDR source) "
+                "could not complete or finalize its collection. This can be caused by the agent, the cloud source, "
+                "a timeout, or an invalid/incomplete response; it does not by itself mean DetonatorAgent is broken."
+            ),
+            'what_it_means': (
+                "Detonator cannot confirm whether the file was detected. Do not treat this as a clean "
+                "'not detected'. Any alerts already listed remain valid."
+            ),
+            'next_steps': [
+                "Open Server Logs and identify which collector failed and why (the specific timeout/error is recorded there).",
+                "If the local DetonatorAgent failed (timeouts/unreachable/bad response), check the VM's DetonatorAgent "
+                f"for profile '{profile_name}' and restart DetonatorAgent or reboot the VM if needed. "
+                "If the cloud collector failed, check its configuration/connectivity instead.",
+                "Once the failing collector is healthy, press Resubmit to rerun the submission "
+                "(or create a new submission).",
+            ],
+        }
+
+    if status == 'error' or verdict == 'error':
+        return {
+            'title': 'Processing failed: no reliable result',
+            'what_happened': (
+                "Detonator could not start or complete the run. Server Logs contains the specific error."
+                + observation_note
+            ),
+            'what_it_means': "No detection conclusion can be drawn from this submission.",
+            'next_steps': [
+                "Check the Server Logs tab for the error message.",
+                f"Verify that profile '{profile_name}' is configured correctly and its agent is reachable.",
+                "Press Resubmit to try again once the problem is fixed.",
+            ],
+        }
+
+    return None
+
+
+app.jinja_env.globals.update(get_submission_diagnosis=get_submission_diagnosis)
+
+
 def get_submission_status_color(status):
     if not status:
         return 'bg-gray-100 text-gray-800'

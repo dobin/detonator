@@ -30,6 +30,7 @@ class AgentApi:
         self.detection_stage: Optional[str] = None
         self.attempt_rejected = False
         self._lock_owner = uuid4().hex
+        self.last_error: Optional[str] = None
 
 
     def IsInUse(self) -> bool:
@@ -222,53 +223,64 @@ class AgentApi:
 
     def GetAgentLogs(self) -> Optional[str]:
         url = self.agent_url + "/api/logs/agent"
+        self.last_error = None
         try:
             response = requests.get(url, timeout=HTTP_TIMEOUT)
             if response.status_code == 200:
                 data = response.text
                 return data
             else:
+                self.last_error = f"HTTP {response.status_code} from {url}: {response.text[:300]}"
                 logger.warning(f"Agent HTTP response error: {response.status_code} {response.text}")
                 return None
         except requests.exceptions.RequestException as e:
+            self.last_error = f"request to {url} failed: {e}"
             logger.warning(f"Agent HTTP response error: {e}")
             return None
         
 
     def ClearAgentLogs(self) -> bool:
         url = self.agent_url + "/api/logs/agent"
+        self.last_error = None
         try:
             response = requests.delete(url, timeout=HTTP_TIMEOUT)
             if response.status_code == 200:
                 return True
             else:
+                self.last_error = f"HTTP {response.status_code} from {url}: {response.text[:300]}"
                 logger.warning(f"Agent HTTP response error: {response.status_code} {response.text}")
                 return False
         except requests.exceptions.RequestException as e:
+            self.last_error = f"request to {url} failed: {e}"
             logger.warning(f"Agent HTTP response error: {e}")
             return False
         
 
     def GetEdrAlertsResponse(self, finalize: bool = False) -> Optional[EdrAlertsResponse]:
         url = self.agent_url + ("/api/logs/edr/stop" if finalize else "/api/logs/edr")
+        self.last_error = None
         try:
             response = requests.post(url, timeout=HTTP_TIMEOUT) if finalize else requests.get(url, timeout=HTTP_TIMEOUT)
             if response.status_code != 200:
+                self.last_error = f"HTTP {response.status_code} from {url}: {response.text[:300]}"
                 logger.warning(f"Agent HTTP response error: {response.status_code} {response.text}")
                 return None
 
             try:
                 data = response.json()
             except ValueError as exc:
+                self.last_error = f"invalid JSON from {url}: {exc}"
                 logger.warning(f"Agent: Invalid EDR response JSON: {exc}")
                 return None
 
             if not isinstance(data, dict):
+                self.last_error = f"response from {url} is not a JSON object"
                 logger.warning("Agent: EDR response payload is not a dict")
                 return None
 
             alerts_raw = data.get("alerts")
             if not isinstance(alerts_raw, list):
+                self.last_error = f"response from {url} has no alert list"
                 logger.warning("Agent: EDR alerts payload is not a list")
                 return None
 
@@ -289,6 +301,11 @@ class AgentApi:
                     logger.warning(f"Agent: Alert #{idx} failed validation: {exc} -- payload={alert}")
                     complete = False
 
+            if not complete:
+                self.last_error = f"response from {url} contained malformed alert entries"
+            elif data.get("success") is not True:
+                self.last_error = f"agent reported unsuccessful EDR collection ({url})"
+
             return EdrAlertsResponse(
                 success=data.get("success") is True and complete and isinstance(data.get("detected"), bool)
                         and isinstance(data.get("monitoringEnabled", True), bool),
@@ -297,23 +314,28 @@ class AgentApi:
                 monitoringEnabled=data.get("monitoringEnabled", True) is True,
             )
         except requests.exceptions.RequestException as e:
+            self.last_error = f"request to {url} failed: {e}"
             logger.warning(f"Agent HTTP response error: {e}")
             return None
         except Exception as e:
+            self.last_error = f"error parsing EDR response from {url}: {e}"
             logger.warning(f"Agent error parsing EDR response: {e}")
             return None
 
 
     def GetProcessOutput(self) -> Optional[str]:
         url = self.agent_url + "/api/logs/execution"
+        self.last_error = None
         try:
             response = requests.get(url, timeout=HTTP_TIMEOUT)
             if response.status_code == 200:
                 data = response.text
                 return data
             else:
+                self.last_error = f"HTTP {response.status_code} from {url}: {response.text[:300]}"
                 logger.warning(f"Agent HTTP response error: {response.status_code} {response.text}")
                 return None
         except requests.exceptions.RequestException as e:
+            self.last_error = f"request to {url} failed: {e}"
             logger.warning(f"Agent HTTP response error: {e}")
             return None

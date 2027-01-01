@@ -1,5 +1,26 @@
 {% if submission %}
 <div class="space-y-4" data-poll-active="{{ 'true' if is_submission_active(submission) else 'false' }}">
+    {% set diagnosis = get_submission_diagnosis(submission) %}
+    {% if diagnosis %}
+    <div class="rounded border border-red-300 bg-red-50 p-4 text-sm text-red-900" role="alert">
+        <h3 class="font-semibold text-base mb-2">{{ diagnosis.title }}</h3>
+        <p><strong>What happened:</strong> {{ diagnosis.what_happened }}</p>
+        <p class="mt-1"><strong>What it means:</strong> {{ diagnosis.what_it_means }}</p>
+        <p class="mt-2 font-semibold">What you can do:</p>
+        <ul class="list-disc pl-5 mt-1 space-y-1">
+            {% for step in diagnosis.next_steps %}
+            <li>{{ step }}</li>
+            {% endfor %}
+        </ul>
+        <div class="mt-3 flex flex-wrap gap-2">
+            <a href="/profiles" class="btn-primary text-sm">Open Profiles</a>
+            {% if IS_AUTHENTICATED %}
+            <button type="button" onclick="resubmitSubmissionFromDetails()" class="btn-secondary text-sm">Resubmit</button>
+            {% endif %}
+        </div>
+    </div>
+    {% endif %}
+
     <table class="min-w-full text-sm border border-card">
         <tbody class="bg-table">
             <tr>

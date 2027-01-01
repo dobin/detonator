@@ -50,6 +50,10 @@ class ConnectorBase:
         """
         return True
 
+    def availability_status(self, submission_id: int) -> tuple[bool, Optional[str]]:
+        """Return (available, user-facing reason when unavailable)."""
+        return self.is_available(submission_id), None
+
     def instantiate(self, submission_id: int):
         raise NotImplementedError("This method should be overridden by subclasses")
 
@@ -182,6 +186,7 @@ def _process_submission(submission_id: int, pre_wait: int):
             if submission.agent_phase == "executing":
                 submission.agent_phase = "observing"
             db.commit()
+            db_submission_add_log(db, submission, "Observation window ended; stopping process and collecting final EDR data")
 
         if rededr is not None:
             submission.rededr_events = rededr.GetEvents() or ""
@@ -203,8 +208,16 @@ def _process_submission(submission_id: int, pre_wait: int):
         finalized = absorb_agent_edr_data(db, submission, agent, finalize=True, cloud_pending=cloud_pending)
         if submission.agent_phase == "observing":
             submission.agent_phase = "finished"
-        submission.process_output = agent.GetProcessOutput() or ""
-        submission.agent_logs = agent.GetAgentLogs() or ""
+        process_output = agent.GetProcessOutput()
+        if process_output is None:
+            db_submission_add_log(db, submission,
+                f"Could not retrieve process output from agent: {getattr(agent, 'last_error', None) or 'no response'}")
+        submission.process_output = process_output or ""
+        agent_logs = agent.GetAgentLogs()
+        if agent_logs is None:
+            db_submission_add_log(db, submission,
+                f"Could not retrieve agent logs: {getattr(agent, 'last_error', None) or 'no response'}")
+        submission.agent_logs = agent_logs or ""
         db.commit()
     except Exception as exc:
         failed = True

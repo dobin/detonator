@@ -162,6 +162,18 @@ Managed VMs still proceed to stop/revert/delete after a failed run. A Live VM
 with unresolved cleanup remains reserved in `cleanup_required` for operator
 recovery instead of being reused. Check `agent_phase`, verdict, and server logs
 for the execution outcome; lifecycle completion alone does not imply success.
+Agent request timeouts during observation and cleanup, and missing process/agent
+log retrieval, are recorded in the submission's Server Logs. The UI explains
+`cleanup_required`, `observation_failed`, and `error` results and lists recovery
+steps. On a Live profile, `cleanup_required` keeps the profile reserved and blocks
+new submissions using it, even after the VM and DetonatorAgent are healthy again;
+delete the submission to release the profile, or resubmit it to rerun and clear
+the state. Likewise `observation_failed` means a required collector failed to
+complete, not necessarily that DetonatorAgent is broken (the cloud collector may
+have failed instead). Check Server Logs to identify the failing request, recover
+the detector/agent only if needed (restart DetonatorAgent/VM if the agent timed
+out or is unreachable), verify the profile shows the agent as reachable, and
+release any stale lock.
 
 Agent/RedEdr requests have finite connect/read timeouts. Uploads are never
 automatically retried, and unknown/malformed responses are failures. Owner tokens

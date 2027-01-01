@@ -34,31 +34,48 @@ class ConnectorLive(ConnectorBase):
     def is_available(self, submission_id: int) -> bool:
         """Check if the agent is reachable, not locked, and no other submission
         is already active on this profile."""
+        return self.availability_status(submission_id)[0]
+
+    def availability_status(self, submission_id: int) -> tuple[bool, Optional[str]]:
+        """Explain why a Live profile cannot start this submission yet."""
         db = get_db_direct()
         try:
             submission = db.get(Submission, submission_id)
             if not submission:
-                return False
+                return False, "submission was not found"
+            profile_name = submission.profile.name if submission.profile else "profile"
 
             # Check if another submission is already using this profile's VM
+            # Queued 'fresh' submissions do not reserve the VM; only a submission
+            # that has started (or is awaiting cleanup) does.
             other_active = db.query(Submission).filter(
                 Submission.id != submission_id,
-                Submission.status.not_in(["finished", "error"]),
+                Submission.status.not_in(["fresh", "finished", "error"]),
                 Submission.profile_id == submission.profile_id
-            ).first()
+            ).order_by(Submission.id.asc()).first()
             if other_active:
-                return False
+                reason = (
+                    f"profile '{profile_name}' is reserved by submission #{other_active.id} "
+                    f"(status '{other_active.status}')"
+                )
+                if other_active.status == "cleanup_required":
+                    reason += (
+                        f"; this blocks profile '{profile_name}'. Resubmit or delete "
+                        f"submission #{other_active.id} to release it (check the VM's "
+                        "DetonatorAgent first only if Server Logs show agent failures)"
+                    )
+                return False, reason
 
             agent_ip = submission.profile.vm_ip
             agent_port = submission.profile.port
             if not agent_ip:
-                return False
+                return False, f"profile '{profile_name}' has no VM IP configured"
             agent_api = AgentApi(agent_ip, agent_port)
             if not agent_api.IsReachable():
-                return False
+                return False, f"DetonatorAgent at {agent_ip}:{agent_port} is not reachable"
             if agent_api.IsInUse():
-                return False
-            return True
+                return False, f"DetonatorAgent at {agent_ip}:{agent_port} is locked/in use"
+            return True, None
         finally:
             db.close()
 

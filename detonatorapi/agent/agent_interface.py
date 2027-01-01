@@ -94,16 +94,33 @@ def absorb_agent_edr_data(db, db_submission: Submission, agentApi: AgentApi,
                           finalize: bool = False, cloud_pending: bool = False) -> bool:
     submission_id = db_submission.id
 
+    def agent_failure_reason(default: str) -> str:
+        reason = getattr(agentApi, "last_error", None)
+        return reason if isinstance(reason, str) and reason else default
+
     # Gather logs from Agent
     edrAlertsResponse: Optional[EdrAlertsResponse] = agentApi.GetEdrAlertsResponse(finalize=finalize)
     if edrAlertsResponse is None:
-        logger.warning(f"Submission {submission_id}: could not get EDR logs from Agent")
+        reason = agent_failure_reason("agent returned no valid EDR response")
+        logger.warning(f"Submission {submission_id}: could not get EDR logs from Agent: {reason}")
         if finalize:
+            db_submission_add_log(
+                db, db_submission,
+                f"Final EDR collection failed: {reason}. Detection status cannot be confirmed by the local collector.")
             set_edr_verdict(db, db_submission, "observation_failed")
             db.commit()
+        else:
+            db_submission_add_log(
+                db, db_submission,
+                f"EDR poll failed: {reason}; will retry during the observation window")
         return False
     else:
         logger.info(f"Submission {submission_id}: got {len(edrAlertsResponse.alerts)} EDR alerts from Agent")
+        if not edrAlertsResponse.success and not finalize:
+            reason = agent_failure_reason("agent reported an unsuccessful EDR collection")
+            db_submission_add_log(
+                db, db_submission,
+                f"EDR poll failed: {reason}; will retry during the observation window")
 
     for alert in edrAlertsResponse.alerts:
         exists = False
@@ -132,6 +149,10 @@ def absorb_agent_edr_data(db, db_submission: Submission, agentApi: AgentApi,
         set_edr_verdict(db, db_submission, "detected")
     elif finalize:
         if not edrAlertsResponse.success:
+            reason = agent_failure_reason("agent reported an unsuccessful EDR collection")
+            db_submission_add_log(
+                db, db_submission,
+                f"Final EDR collection failed: {reason}. Detection status cannot be confirmed by the local collector.")
             verdict = "observation_failed"
         elif cloud_pending:
             verdict = "pending"

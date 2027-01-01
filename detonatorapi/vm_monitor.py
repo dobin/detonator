@@ -7,7 +7,7 @@ import time
 import threading
 
 from .database import get_db_direct, Submission
-from .db_interface import db_submission_change_status_quick
+from .db_interface import db_submission_change_status_quick, db_submission_add_log
 from .utils import mylog
 from .settings import *
 
@@ -28,6 +28,14 @@ class VMMonitorTask:
     def __init__(self):
         self.running = False
         self.task = None
+        self._wait_log_state = {}
+
+    def _log_wait_reason(self, db: Session, submission: Submission, reason: str):
+        """Log why a fresh submission is waiting, without repeating the same line every second."""
+        if self._wait_log_state.get(submission.id) == reason:
+            return
+        self._wait_log_state[submission.id] = reason
+        db_submission_add_log(db, submission, f"Waiting to start: {reason}. Will retry automatically.")
 
 
     def start_monitoring(self):
@@ -68,13 +76,15 @@ class VMMonitorTask:
     
 
     def check_all_submissions(self, db: Session):
-        submissions = db.query(Submission).all()
+        # Process lower IDs first so queued fresh submissions start in order.
+        submissions = db.query(Submission).order_by(Submission.id.asc()).all()
         for submission in submissions:
             submission_id: int = submission.id
             status: str = submission.status
 
             # Skip finished (nothing todo)
             if status in [ 'finished', 'error' ]:
+                self._wait_log_state.pop(submission_id, None)
                 continue
 
             # Detect submissions stuck in transitional states — recover them
@@ -105,10 +115,14 @@ class VMMonitorTask:
             match status:
                 case "fresh":
                     # Only transition to instantiate if the connector says the VM is available
-                    if connector.is_available(submission_id):
+                    available, reason = connector.availability_status(submission_id)
+                    if available:
+                        self._wait_log_state.pop(submission_id, None)
                         db_submission_change_status_quick(db, submission, "instantiate")
                     else:
-                        logger.info(f"Submission {submission_id}: VM not available. Unlock or remove stale submissions.")
+                        reason = reason or "VM is not available (agent unreachable, locked, or busy)"
+                        logger.info(f"Submission {submission_id}: VM not available: {reason}")
+                        self._log_wait_reason(db, submission, reason)
 
                 case "instantiate":
                     db_submission_change_status_quick(db, submission, "instantiating")
