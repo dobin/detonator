@@ -9,6 +9,7 @@ import json
 
 from detonatorapi.settings import AUTH_PASSWORD
 from detonatorapi.rate_limit import TooManyAttempts, attempt, passwords_match
+from detonatorapi.environment import load_project_environment
 from detonatorapi.edr_cloud.elastic_rule_resolver import ElasticRuleResolver
 from .post import post_bp
 from .get import get_bp
@@ -39,10 +40,14 @@ logging.getLogger('werkzeug').setLevel(logging.WARNING)
 
 logger = logging.getLogger(__name__)
 
-# Initialize Elastic Rule Resolver
-# CSV path is relative to the project root
-csv_path = Path(__file__).parent.parent / "elastic_rules" / "elastic_rules.csv"
-elastic_rule_resolver = ElasticRuleResolver(csv_path=str(csv_path))
+load_project_environment()
+
+# Initialize Elastic Rule Resolver only when enabled via .env
+elastic_rule_resolver = None
+if os.getenv("ELASTIC_RULES_ENABLED", "").strip().lower() in ("1", "true", "yes", "on"):
+    # CSV path is relative to the project root
+    csv_path = Path(__file__).parent.parent / "elastic_rules" / "elastic_rules.csv"
+    elastic_rule_resolver = ElasticRuleResolver(csv_path=str(csv_path))
 
 
 @app.context_processor
@@ -303,7 +308,7 @@ def pretty_json_filter(s):
 @app.template_filter('resolve_elastic_rule')
 def resolve_elastic_rule_filter(rule_id):
     """Resolve Elastic rule ID to relative GitHub path"""
-    if not rule_id:
+    if not rule_id or not elastic_rule_resolver:
         return None
     path = elastic_rule_resolver.get_path(rule_id)
     if path:
